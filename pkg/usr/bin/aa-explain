@@ -746,8 +746,13 @@ GLOSSES = [(re.compile(k, re.IGNORECASE), g) for k, g in GLOSSES]
 
 def explain_fallback(line):
     m = SYSLOG_PREFIX.search(line)
+    if not m:
+        m = re.search(r'([\w.@-]+)\[\d+\]:', line)      # prog[pid]: anywhere
+    if not m:
+        m = re.match(r'\s*([\w.@-]+):', line)           # prog: at line start
     who = m.group(1) if m else ("kernel" if re.match(r'^\[\s*\d', line) else "a program")
-    msg = (line[m.end():].strip() if m else line.strip()) or "(empty message)"
+    pm = m or SYSLOG_PREFIX.search(line)
+    msg = (line[pm.end():].strip() if pm else line.strip()) or "(empty message)"
     short = msg[:120].rstrip() + ("…" if len(msg) > 120 else "")
     for r, gloss in GLOSSES:
         if r.search(msg):
@@ -1035,10 +1040,12 @@ def main(argv):
         line = esc.sub('', line).rstrip('\r\n')
         if not line.strip():
             continue
-        e = explain(line)
-        if not e:
-            e = explain_fallback(line)
-            skipped += 1
+        if re.match(r'^\s*(##|->|→|tip:|# source:)', line):
+            e = "**aa-explain**: that's my own summary/translation output — pasting my output back in is just noise"
+        else:
+            e = explain(line) or explain_fallback(line)
+            if not explain(line):
+                skipped += 1
         explained.append(e)
         fsets.append(fields(line))
         kinds.append("AppArmor" if "apparmor" in line
