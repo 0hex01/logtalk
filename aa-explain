@@ -172,11 +172,12 @@ def action(f):
         return f"use administrator powers (`{cap}`: {desc})"
     if op == "ptrace":
         tgt = peer or f.get("target") or "another process"
-        return f"peek inside the running program `{tgt}` (debugging)"
+        return (f"look inside the running program `{tgt}` — that's ptrace, the mechanism debuggers use to inspect other programs' memory")
     if op == "signal":
         sig = SIG_NAMES.get(f.get("signal", ""), f.get("signal", "a"))
         tgt = peer or "another process"
-        return f"send a {sig} to the program `{tgt}`"
+        sig_what = {"SIGTERM": "a polite request to shut down", "SIGKILL": "an instant kill — no warning", "SIGSTOP": "a freeze order", "SIGCONT": "an unfreeze", "SIGHUP": "a hang-up — usually means 'reload your settings'", "SIGINT": "the Ctrl+C interrupt"}.get(sig, "a signal — a control message programs send each other")
+        return f"send {sig} ({sig_what}) to the program `{tgt}`"
     if op in ("create", "connect", "bind", "listen", "accept", "sendmsg", "recvmsg", "getsockname", "getpeername", "setsockopt", "getsockopt"):
         fam = f.get("family", "")
         proto = f.get("protocol", "")
@@ -205,10 +206,10 @@ def action(f):
                 "dbus_method_call": f"call `{member}`" if member else "make a request",
                 "dbus_receive": "receive messages",
                 "dbus_bind": "register a name",
-                "dbus_acquire": f"register the name `{name}`" if name else "register a name",
+                "dbus_acquire": f"claim the service name `{name}` on the message board" if name else "claim a service name on the message board",
                 "dbus_eavesdrop": "eavesdrop"}.get(op, "talk")
         bus = f.get("bus", "")
-        nm = f.get("path") or f.get("interface") or (f.get("name") if op != "dbus_method_call" else "")
+        nm = f.get("path") or f.get("interface") or ("" if op in ("dbus_method_call", "dbus_acquire") else f.get("name"))
         tgt = peer or f.get("label") or ""
         s = what
         if nm:
@@ -221,37 +222,37 @@ def action(f):
     if op == "profile_remove":
         return f"unload the rule set `{name}`"
     if op == "change_profile":
-        return f"switch to the rule set `{name}`"
+        return f"swap which rule set governs it, to `{name}` — a way to escape its current restrictions"
     if op == "change_hat":
-        return f"switch to the sub-rule `{name}`"
+        return f"switch into the sub-rule `{name}` — a smaller set of permissions inside its rule set"
     if op == "change_onexec":
         return f"switch rule set on the next program launch (`{name}`)"
     if op == "sysctl":
-        return f"change the kernel setting `{name}`"
+        return f"change the kernel setting `{name}` — a switch that controls how the system behaves"
     if op in ("quotactl", "quotactl_fs", "quotaon", "quotaoff", "getquota", "setquota"):
         return "manage disk quotas"
     if op == "pivot_root":
-        return f"swap the whole filesystem root to `{name}`"
+        return f"swap the entire filesystem root to `{name}` — makes a different directory tree look like the whole disk (containers do this)"
     if op == "userns_create":
-        return "create a user namespace (a private mini-container)"
+        return "create a user namespace — a private sandbox where a program gets its own fake view of the system (containers use this)"
     if op == "userns_restrict":
-        return "restrict who can create user namespaces"
+        return "create a user namespace — a private sandbox; the system's userns_restrict rule controls who may do that (a common escape hatch for attacks, so it's watched)"
     if op == "io_uring" or op.startswith("io_uring"):
-        return "use io_uring (a fast kernel I/O interface)"
+        return "use io_uring — a very fast kernel feature for disk and network work, so powerful that security policy often forbids it"
     if op == "rlimit":
-        return f"raise its own resource limit ({name or 'limit'})"
+        return f"raise its own resource limit ({name or 'limit'}) — how much CPU, memory, or open files it's allowed to use"
     if op in ("setxattr", "getxattr", "listxattr", "removexattr", "xattr"):
-        verb = {"setxattr": "set", "getxattr": "read", "listxattr": "list",
+        verb = {"setxattr": "write", "getxattr": "read", "listxattr": "list",
                 "removexattr": "remove"}.get(op, "use")
-        return f"{verb} metadata tags (extended attributes) on `{name}`"
+        return f"{verb} hidden metadata tags (extended attributes) attached to the file `{name}`"
     if op.startswith("posix_mqueue") or op.startswith("mqueue"):
-        return f"use the message queue `{name}` (a program-to-program mailbox)"
+        return f"use the message queue `{name}` — a mailbox where programs leave messages for each other"
     if op == "file_inherit" or op == "file_receive":
-        return f"receive the open file `{name}` from another program"
+        return f"take over the already-open file `{name}` from another program — a hand-off between programs"
     if op == "bdev":
-        return f"{mask} the disk/block device `{name}`"
+        return f"{mask} the raw disk device `{name}` — direct access to the drive, bypassing the filesystem"
     if op == "sock_shutdown":
-        return "close a network socket"
+        return f"hang up the connection `{name}` — close a channel between programs" if name else "hang up a connection between programs"
     if op == "chown":
         return f"change who owns `{name}`"
     if op == "chmod":
