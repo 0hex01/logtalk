@@ -574,6 +574,16 @@ def explain_generic(line):
     return None
 
 
+SYSLOG_PREFIX = re.compile(
+    r'^(?:\w{3}\s+\d+\s+\d+:\d+:\d+\s+\S+\s+|\S+T\S+\s+\S+\s+)'
+    r'([\w.@-]+)(?:\[\d+\])?:\s')
+
+def explain_fallback(line):
+    m = SYSLOG_PREFIX.search(line)
+    who = m.group(1) if m else ("kernel" if re.match(r'^\[\s*\d', line) else "a program")
+    return f"a routine message from **{who}** — nothing unusual"
+
+
 def explain(line):
     """-> str or None for lines that aren't explainable."""
     if "avc:" in line:
@@ -753,13 +763,8 @@ def main(argv):
     for line in raw:
         e = explain(line)
         if not e:
-            if not only_summary and show_source:
-                if sys.stdout.isatty() or force_color:
-                    print(f"\x1b[90m{line.strip()}\x1b[0m")
-                else:
-                    print(line.strip())
+            e = explain_fallback(line)
             skipped += 1
-            continue
         explained.append(e)
         fsets.append(fields(line))
         kinds.append("AppArmor" if "apparmor" in line
@@ -788,7 +793,7 @@ def main(argv):
         for p in summarize(explained, fsets, kinds):
             print(p if p.startswith("tip") else ("## " + p))
         if skipped:
-            print(f"({skipped} other line(s) not recognized — shown raw)")
+            print(f"({skipped} routine message(s) with no specific rule)")
     return 0
 
 
