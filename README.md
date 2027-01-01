@@ -15,6 +15,7 @@ aa-explain --audit              # /var/log/audit/audit.log
 aa-explain /path/to/some.log    # any file
 dmesg | aa-explain              # pipe anything
 aa-explain --raw                # translations only, no summary
+aa-explain --no-source           # hide the raw line above each translation
 aa-explain --summary            # summary only
 ```
 
@@ -26,10 +27,11 @@ In:
 apparmor="DENIED" operation="open" profile="/usr/bin/firefox" name="/etc/shadow" comm="firefox" denied_mask="r"
 ```
 
-Out:
+Out (raw line shown dimmed, then its translation):
 
 ```
-**firefox** (running under the `/usr/bin/firefox` profile) tried to read `/etc/shadow` — AppArmor **blocked it**.
+apparmor="DENIED" operation="open" profile="/usr/bin/firefox" name="/etc/shadow" comm="firefox" denied_mask="r"
+  → **firefox** (running under the `/usr/bin/firefox` profile) tried to read `/etc/shadow` — AppArmor **blocked it**.
 ```
 
 ## What it understands
