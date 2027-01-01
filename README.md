@@ -31,7 +31,7 @@ Out (raw line shown dimmed, then its translation):
 
 ```
 apparmor="DENIED" operation="open" profile="/usr/bin/firefox" name="/etc/shadow" comm="firefox" denied_mask="r"
-  → **firefox** (running under the `/usr/bin/firefox` profile) tried to read `/etc/shadow` — AppArmor **blocked it**.
+  → **firefox** (rule set `/usr/bin/firefox`) wanted to read the file `/etc/shadow` — but AppArmor's security policy **stopped it**.
 ```
 
 ## What it understands

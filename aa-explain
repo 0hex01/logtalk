@@ -32,11 +32,11 @@ FIELD_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
 # file-mask letters -> plain verb
 MASK_WORDS = {
-    "r": "read",
-    "w": "write to",
-    "a": "append to",
-    "x": "execute",
-    "m": "memory-map (as executable)",
+    "r": "read the file",
+    "w": "write to the file",
+    "a": "add to the end of the file",
+    "x": "run as a program",
+    "m": "load into memory as code",
     "k": "lock",
     "l": "link",
 }
@@ -111,9 +111,9 @@ def who(f):
     prof = f.get("profile") or f.get("label")
     label = f"**{prog}**"
     if prof and prof != "unconfined":
-        label += f" (running under the `{prof}` profile)"
+        label += f" (rule set `{prof}`)"
     elif prof == "unconfined":
-        label += " (unconfined — no profile)"
+        label += " (no rule set)"
     return label
 
 
@@ -125,20 +125,22 @@ def action(f):
     peer = f.get("peer")
 
     if op in ("open", "truncate", "getattr", "setattr", "file_lock"):
-        verb = {"getattr": "inspect", "setattr": "change attributes of",
-                "truncate": "truncate", "file_lock": "lock"}.get(op, mask)
+        verb = {"getattr": "look at the details (size, permissions) of",
+                "setattr": "change the settings (permissions, times) of",
+                "truncate": "erase the contents of",
+                "file_lock": "lock"}.get(op, mask)
         return f"{verb} `{name}`" if name else f"{verb} a file"
     if op == "exec" or (op == "file_mmap" and "x" in (f.get("denied_mask") or "")):
-        return f"run `{name}`" if name else "run a program"
+        return f"run the program `{name}`" if name else "run a program"
     if op in ("mkdir",):
-        return f"create the directory `{name}`"
+        return f"create the folder `{name}`"
     if op in ("rmdir",):
-        return f"remove the directory `{name}`"
+        return f"remove the folder `{name}`"
     if op in ("unlink",):
-        return f"delete `{name}`"
+        return f"delete the file `{name}`"
     if op == "link":
         tgt = f.get('name2') or f.get('target') or "a new name"
-        return f"hard-link `{tgt}` as `{name}`"
+        return f"make `{name}` a hard-link (second name) for `{tgt}`"
     if op == "rename" or op.startswith("rename_"):
         other = f.get('name2') or f.get('target')
         if op == "rename_dest":
@@ -146,102 +148,105 @@ def action(f):
             return s + f" (overwriting `{other}`)" if other else s
         return f"rename `{name}` to `{other or 'a new name'}`"
     if op == "mknod":
-        return f"create the device/special file `{name}`"
+        return f"create the device file `{name}`"
     if op == "file_mmap":
-        return f"memory-map `{name}`"
+        return f"load `{name}` into memory"
     if op in ("mount",):
-        return f"mount `{name}`" + (f" as {f.get('fstype')}" if f.get("fstype") else "")
+        return f"attach (mount) the filesystem `{name}`" + (f" as {f.get('fstype')}" if f.get("fstype") else "")
     if op in ("umount", "unmount"):
-        return f"unmount `{name}`"
+        return f"detach (unmount) `{name}`"
     if op in ("remount",):
         return f"remount `{name}`"
     if op == "capable":
         cap = f.get("capname", "")
-        desc = CAP_WORDS.get(cap, f"use the {cap} capability")
-        return desc
+        desc = CAP_WORDS.get(cap, "do privileged things")
+        return f"use administrator powers (`{cap}`: {desc})"
     if op == "ptrace":
         tgt = peer or f.get("target") or "another process"
-        return f"inspect/trace `{tgt}`"
+        return f"peek inside the running program `{tgt}` (debugging)"
     if op == "signal":
         sig = SIG_NAMES.get(f.get("signal", ""), f.get("signal", "a"))
         tgt = peer or "another process"
-        return f"send {sig} to `{tgt}`"
+        return f"send a {sig} to the program `{tgt}`"
     if op in ("create", "connect", "bind", "listen", "accept", "sendmsg", "recvmsg", "getsockname", "getpeername", "setsockopt", "getsockopt"):
         fam = f.get("family", "")
         proto = f.get("protocol", "")
         sock = f.get("sock_type", "")
         # unix-socket records often omit family= and just carry a path
         if fam == "unix" or name.startswith(("/", "@")):
-            net = f"the unix socket `{name}`" if name else "a unix socket"
+            net = f"another program through the local channel `{name}`" if name else "another program through a local channel"
         else:
             proto = {"6": "tcp", "17": "udp", "1": "icmp",
                      "58": "icmpv6"}.get(proto, proto)
-            kind = {"tcp": "TCP", "udp": "UDP", "raw": "raw"}.get(
-                proto, sock or proto or fam or "network")
-            net = f"a {kind} socket ({fam} family)" if fam else f"a {kind} socket"
-        verb = {"create": "create", "connect": "connect to",
-                "bind": "bind", "listen": "listen on",
+            kind = {"tcp": "a TCP internet connection", "udp": "a UDP connection",
+                    "raw": "a raw network connection"}.get(
+                proto, f"a network socket ({sock or proto or fam or 'unknown type'})")
+            net = kind
+        verb = {"create": "open", "connect": "open",
+                "bind": "claim an address on", "listen": "listen for connections on",
                 "accept": "accept a connection on",
                 "sendmsg": "send data over", "recvmsg": "receive data over"}.get(op, "use")
         peer_s = f" to `{peer}`" if op == "connect" and peer else ""
+        if op == "connect":
+            return f"connect to {net}{peer_s}"
         return f"{verb} {net}{peer_s}"
     if op.startswith("dbus"):
         member = f.get("member", "")
-        what = {"dbus_send": "send a D-Bus message",
-                "dbus_method_call": f"call the D-Bus method `{member}`" if member else "call a D-Bus method",
-                "dbus_receive": "receive D-Bus messages",
-                "dbus_bind": "own a D-Bus name",
-                "dbus_acquire": f"own the D-Bus name `{name}`" if name else "own a D-Bus name",
-                "dbus_eavesdrop": "eavesdrop on D-Bus"}.get(op, "use D-Bus")
+        what = {"dbus_send": "send a message",
+                "dbus_method_call": f"call `{member}`" if member else "make a request",
+                "dbus_receive": "receive messages",
+                "dbus_bind": "register a name",
+                "dbus_acquire": f"register the name `{name}`" if name else "register a name",
+                "dbus_eavesdrop": "eavesdrop"}.get(op, "talk")
         bus = f.get("bus", "")
         nm = f.get("path") or f.get("interface") or (f.get("name") if op != "dbus_method_call" else "")
         tgt = peer or f.get("label") or ""
-        s = what + (f" on the {bus} bus" if bus else "")
-        s += f" (`{nm}`)" if nm else ""
+        s = what
+        if nm:
+            s += f" on `{nm}`"
+        s += f" over the {bus or 'system'} message bus (D-Bus)"
         s += f" with `{tgt}`" if tgt else ""
         return s
     if op in ("profile_replace", "profile_load"):
-        return f"load the AppArmor profile `{name}`"
+        return f"load the rule set `{name}`"
     if op == "profile_remove":
-        return f"unload the AppArmor profile `{name}`"
+        return f"unload the rule set `{name}`"
     if op == "change_profile":
-        return f"switch to the profile `{name}`"
+        return f"switch to the rule set `{name}`"
     if op == "change_hat":
-        return f"switch to the hat `{name}`"
+        return f"switch to the sub-rule `{name}`"
     if op == "change_onexec":
-        return f"switch profile on exec to `{name}`"
+        return f"switch rule set on the next program launch (`{name}`)"
     if op == "sysctl":
-        return f"read/write the sysctl `{name}`"
+        return f"change the kernel setting `{name}`"
     if op in ("quotactl", "quotactl_fs", "quotaon", "quotaoff", "getquota", "setquota"):
-        return "manage filesystem quotas"
+        return "manage disk quotas"
     if op == "pivot_root":
-        return f"change the root filesystem to `{name}`"
+        return f"swap the whole filesystem root to `{name}`"
     if op == "userns_create":
-        return "create a user namespace"
+        return "create a user namespace (a private mini-container)"
     if op == "userns_restrict":
-        return "restrict user namespace creation"
+        return "restrict who can create user namespaces"
     if op == "io_uring" or op.startswith("io_uring"):
-        return "use io_uring" + (" (sqpoll worker)" if "sqpoll" in op else "")
+        return "use io_uring (a fast kernel I/O interface)"
     if op == "rlimit":
-        return f"raise a resource limit ({name or 'limit'})"
+        return f"raise its own resource limit ({name or 'limit'})"
     if op in ("setxattr", "getxattr", "listxattr", "removexattr", "xattr"):
         verb = {"setxattr": "set", "getxattr": "read", "listxattr": "list",
                 "removexattr": "remove"}.get(op, "use")
-        return f"{verb} extended attributes on `{name}`"
+        return f"{verb} metadata tags (extended attributes) on `{name}`"
     if op.startswith("posix_mqueue") or op.startswith("mqueue"):
-        return f"use POSIX message queue `{name}`"
+        return f"use the message queue `{name}` (a program-to-program mailbox)"
     if op == "file_inherit" or op == "file_receive":
-        return f"receive the open file `{name}` over a socket"
+        return f"receive the open file `{name}` from another program"
     if op == "bdev":
-        return f"{mask} the block device `{name}`"
-    if op == "dbus_acquire":
-        return f"own the D-Bus name `{name}`"
+        return f"{mask} the disk/block device `{name}`"
     if op == "sock_shutdown":
-        return "shut down a socket"
+        return "close a network socket"
     if op == "chown":
-        return f"change ownership of `{name}`"
+        return f"change who owns `{name}`"
     if op == "chmod":
-        return f"change permissions on `{name}`"
+        return f"change the permissions of `{name}`"
     if op:
         return f"{mask} `{name}`" if name else f"perform `{op}` {mask}"
     return f"{mask} `{name}`" if name else "do something"
@@ -250,14 +255,14 @@ def action(f):
 def outcome(f):
     result = f.get("apparmor", "").upper()
     if result == "DENIED":
-        return "blocked it", False
+        return "but AppArmor's security policy **stopped it**", False
     if result == "AUDIT":
-        return "logged it (audit — was allowed)", True
+        return "and AppArmor allowed it (logged for auditing)", True
     if result == "ALLOWED":
-        return "allowed it but logged it (profile is in complain mode — it would have been blocked if enforcing)", True
+        return "and AppArmor **let it happen but logged it** — that rule set is in watch-only mode (it would have been stopped if enforcing)", True
     if result in ("STATUS", "HINT"):
         return None, True
-    return "recorded it", True
+    return "and AppArmor recorded it", True
 
 
 ERRNO = {-1: "EPERM", -2: "ENOENT", -13: "EACCES", -11: "EAGAIN",
@@ -282,8 +287,8 @@ def explain_seccomp(line):
     subj = f.get("subj", "")
     mode = " (complain/log only)" if "complaining" in subj else ""
     prof = f" under `{subj.strip('=').split(' ')[0]}`" if subj and "unconfined" not in subj else ""
-    return (f"**{comm}**{prof} was **killed by the seccomp syscall filter** — "
-            f"it called `{name}` which its sandbox doesn't allow.{mode}"
+    return (f"**{comm}**{prof} was **killed outright** — its seccomp sandbox "
+            f"forbids the `{name}` system call.{mode}"
             + (f" ({signame})" if signame else ""))
 
 
@@ -299,11 +304,11 @@ def explain_selinux(line):
     tclass = f.get("tclass", "")
     sctx = f.get("scontext", "").split(":")[2] if ":" in f.get("scontext", "") else f.get("scontext", "")
     tctx = f.get("tcontext", "").split(":")[2] if ":" in f.get("tcontext", "") else f.get("tcontext", "")
-    out = "blocked it" if denied else "allowed it (permissive mode — would be blocked if enforcing)"
-    s = f"**{comm}** tried to {perms or 'access'}"
+    out = "but SELinux **stopped it**" if denied else "and SELinux let it (permissive mode — would have been stopped if enforcing)"
+    s = f"**{comm}** wanted to {perms or 'access'}"
     s += f" `{name}`" if name else ""
     s += f" (a {tclass})" if tclass else ""
-    s += f" — SELinux **{out}**."
+    s += f" — {out}."
     if sctx or tctx:
         s += f" (domain `{sctx}` → type `{tctx}`)"
     return s
@@ -324,11 +329,11 @@ def explain(line):
     if result in ("STATUS", "HINT"):
         op = f.get("operation", "")
         if op == "profile_load":
-            return f"policy: loaded profile `{f.get('name','?')}`"
+            return f"policy: the rule set `{f.get('name','?')}` was loaded"
         if op == "profile_replace":
-            return f"policy: replaced profile `{f.get('name','?')}`"
+            return f"policy: the rule set `{f.get('name','?')}` was updated"
         if op == "profile_remove":
-            return f"policy: unloaded profile `{f.get('name','?')}`"
+            return f"policy: the rule set `{f.get('name','?')}` was removed"
         return f"policy: {op or 'status'} {f.get('name','')}".rstrip()
     if result == "AUDIT" and f.get("operation") == "capable":
         pass  # falls through to normal handling
@@ -342,7 +347,7 @@ def explain(line):
     err = f.get("error")
     info = f.get("info")
     who_s = who(f)
-    s = f"{who_s} tried to {act} — AppArmor **{out}**."
+    s = f"{who_s} wanted to {act} — {out}."
     if info:
         s += f" ({info})"
     if err and result == "DENIED":
@@ -376,8 +381,9 @@ def summarize(explained, fsets, kinds):
         top = ", ".join(t for t, _ in c_target.most_common(5))
         parts.append(f"most-touched targets: {top}")
     if c_result.get("DENIED"):
-        parts.append("tip: DENIED lines are real blocks — if the program is "
-                     "broken, `aa-logprof` or `aa-genprof` can update its profile.")
+        parts.append("tip: 'stopped it' lines are real blocks — if a program "
+                     "is broken because of one, `aa-logprof` or `aa-genprof` "
+                     "can loosen its rule set.")
     return parts
 
 

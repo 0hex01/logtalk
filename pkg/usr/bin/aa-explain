@@ -21,6 +21,7 @@ Options:
 
 import os
 import re
+import signal
 import subprocess
 import sys
 from collections import Counter
@@ -415,7 +416,7 @@ def sh_lines(cmd):
 
 
 def auto_sources():
-    srcs = [("journalctl -k -b", ["journalctl", "-k", "-b", "--no-pager", "-o", "short"]),
+    srcs = [("journalctl -k -b", ["journalctl", "-k", "-b", "-n", "500", "--no-pager", "-o", "short"]),
             ("dmesg", ["dmesg"]),
             ("audit.log", None)]
     for name, cmd in srcs:
@@ -453,7 +454,7 @@ def main(argv):
         elif a == "--no-source":
             show_source = False
         elif a == "--journal":
-            lines = [l for l in sh_lines(["journalctl", "-k", "-b", "--no-pager", "-o", "short"]) if audit_line(l)]
+            lines = [l for l in sh_lines(["journalctl", "-k", "-b", "-n", "500", "--no-pager", "-o", "short"]) if audit_line(l)]
             src_label, raw = "journalctl -k -b", lines
         elif a == "--dmesg":
             raw = [l for l in sh_lines(["dmesg"]) if audit_line(l)]
@@ -478,27 +479,25 @@ def main(argv):
     elif src_label is None:
         raw = list(collect(files))
 
-    explained, fsets, kinds, rawlines = [], [], [], []
+    if src_label and not only_summary:
+        print(f"# source: {src_label}\n")
+    explained, fsets, kinds = [], [], []
     for line in raw:
         e = explain(line)
-        if e:
-            explained.append(e)
-            fsets.append(fields(line))
-            kinds.append("AppArmor" if "apparmor" in line
-                         else "SELinux" if "avc:" in line else "seccomp")
-            rawlines.append(line.strip())
+        if not e:
+            continue
+        explained.append(e)
+        fsets.append(fields(line))
+        kinds.append("AppArmor" if "apparmor" in line
+                     else "SELinux" if "avc:" in line else "seccomp")
+        if not only_summary:
+            if show_source:
+                print(f"\x1b[2m{line.strip()}\x1b[0m")
+            print(f"  → {e}", flush=True)
 
     if not explained:
         print("No AppArmor/SELinux/seccomp audit messages found in the input.", file=sys.stderr)
         return 1
-
-    if src_label and not only_summary:
-        print(f"# source: {src_label}\n")
-    if not only_summary:
-        for raw_line, e in zip(rawlines, explained):
-            if show_source:
-                print(f"\x1b[2m{raw_line}\x1b[0m")
-            print(f"  → {e}")
     if want_summary:
         print()
         for p in summarize(explained, fsets, kinds):
@@ -507,4 +506,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # die quietly on | head
     sys.exit(main(sys.argv))
