@@ -1,0 +1,8 @@
+*.deb
+*.dsc
+*.tar.gz
+*.tar.xz
+*.buildinfo
+*.changes
+__pycache__/
+pkg/usr/

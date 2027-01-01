@@ -1,0 +1,84 @@
+.TH LOGTALK 1 "January 2026" "logtalk 2.0" "User Commands"
+.SH NAME
+logtalk \- translate log lines into plain English
+.SH SYNOPSIS
+.B logtalk
+.RI [ OPTIONS ]
+.RI [ FILE ...]
+.SH DESCRIPTION
+.B logtalk
+reads log lines and explains each one in layman's terms: which program
+acted, what it tried to do, and what happened. It understands AppArmor,
+SELinux, and seccomp audit lines as well as common kernel, systemd, auth,
+crash, container, and network log patterns. After the translations it
+prints a grouped summary of failures, normal events, and suggested fixes.
+.PP
+With no arguments and standard input connected to a terminal,
+.B logtalk
+auto-detects a source: the systemd journal, then dmesg, then
+/var/log/audit/audit.log. Otherwise it reads the named files, or
+standard input when piped.
+.SH OPTIONS
+.TP
+.B \-\-journal
+Explain lines from this boot's journal.
+.TP
+.B \-\-dmesg
+Explain lines from the kernel ring buffer.
+.TP
+.B \-\-audit
+Explain lines from /var/log/audit/audit.log.
+.TP
+.B \-\-paste
+Interactive paste mode: paste log lines, press Enter on an empty line to
+finish.
+.TP
+.B \-\-ai
+Send every line to a language model for a fuller paragraph translation.
+Uses a local Ollama server when available, or any OpenAI-compatible API
+configured via the environment variables below. Rule-based translations
+are kept as a per-line fallback.
+.TP
+.B \-\-raw
+Print only the translations, no summary.
+.TP
+.B \-\-summary
+Print only the summary.
+.TP
+.B \-\-no-source
+Do not echo the raw log line before each translation.
+.TP
+.B \-\-color
+Force colored output even when piping (use with less \-R).
+.TP
+.BR \-h ", " \-\-help
+Show usage text.
+.TP
+.B \-\-version
+Print the version.
+.SH ENVIRONMENT
+.TP
+.B LOGTALK_AI_URL
+Base URL of an OpenAI-compatible API (e.g. https://api.openai.com).
+Overrides Ollama auto-detection.
+.TP
+.B LOGTALK_AI_KEY
+API key for the endpoint.
+.TP
+.B LOGTALK_AI_MODEL
+Model name to request (default: the provider's default, or the first
+installed Ollama model).
+.SH EXAMPLES
+.TP
+sudo journalctl \-b | logtalk
+.TP
+logtalk \-\-paste \-\-ai
+.TP
+logtalk /var/log/audit/audit.log
+.SH NOTES
+The
+.B aa\-explain
+name is installed as a compatibility symlink to
+.BR logtalk .
+.SH AUTHOR
+Michael McClure <0hex01@primarymail.org>

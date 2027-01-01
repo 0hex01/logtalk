@@ -22,13 +22,26 @@ Options:
     --no-source   don't print the raw log line before each translation
     --color       force colored output even when piping (use with `less -R`)
     --paste       paste mode: type/paste log lines, blank line to finish
-    --ai          let a local AI rewrite every line into plain English
-                  (slower; rule translations stay as backup)
+    --ai          let an AI rewrite every line into plain English
+                  (rule translations stay as backup)
                   backends: local Ollama (auto-detected) or set
                   LOGTALK_AI_URL / LOGTALK_AI_KEY / LOGTALK_AI_MODEL
                   for any OpenAI-compatible API
+    --setup-ai    install Ollama + download a model so --ai works
     -h, --help    this text
 """
+
+# Copyright (C) 2026 Michael McClure <0hex01@primarymail.org>
+#
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the
+# Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# General Public License for more details: <https://www.gnu.org/licenses/>.
 
 import os
 import re
@@ -462,9 +475,8 @@ def describe_program(prog):
             pass
         if not desc:
             try:
-                path = subprocess.run(["command", "-v", base],
-                                      capture_output=True, text=True,
-                                      timeout=3).stdout.strip()
+                import shutil
+                path = shutil.which(base) or ""
                 if path:
                     pkg = subprocess.run(["dpkg", "-S", path],
                                          capture_output=True, text=True,
@@ -1255,8 +1267,43 @@ def ai_explain_batch(lines):
             out[int(m.group(1)) - 1] = m.group(2).strip()
     return out
 
-def is_fallback(e):
-    return "logged a message" in e or "what it logged" in e
+
+def setup_ai():
+    """Install Ollama (official script) and pull a small model."""
+    import shutil
+    if not shutil.which("ollama"):
+        print("Installing Ollama via the official install script "
+              "(needs sudo)...")
+        r = subprocess.run(
+            'curl -fsSL https://ollama.com/install.sh | sh',
+            shell=True)
+        if r.returncode != 0 or not shutil.which("ollama"):
+            print("logtalk: Ollama install failed — see output above.",
+                  file=sys.stderr)
+            return 1
+    else:
+        print("Ollama is already installed:", shutil.which("ollama"))
+    be = ai_backend()
+    if not be:
+        print("Ollama installed but not answering on localhost:11434 — "
+              "start it with: sudo systemctl enable --now ollama",
+              file=sys.stderr)
+        return 1
+    url, _, model = be
+    import json, urllib.request
+    try:
+        models = json.load(urllib.request.urlopen(
+            "http://localhost:11434/api/tags", timeout=3)).get("models", [])
+    except Exception:
+        models = []
+    if not models:
+        print("Pulling llama3.2 (~2 GB, one-time download)...")
+        r = subprocess.run(["ollama", "pull", "llama3.2"])
+        if r.returncode != 0:
+            print("logtalk: model pull failed.", file=sys.stderr)
+            return 1
+    print("AI backend ready:", be[2], "— logtalk --ai is good to go.")
+    return 0
 
 def explain_fallback(line):
     m = SYSLOG_PREFIX.search(line)
@@ -1391,8 +1438,6 @@ def summarize(explained, fsets, kinds, skipped=0):
             continue
         notable[e] += 1
         low = e.lower()
-        (bad if any(w in low for w in FAIL_W)
-         else good if any(w in low for w in OK_W) else notable).popitem() if False else None
         if any(w in low for w in FAIL_W):
             bad[e] += 1
         elif any(w in low for w in OK_W):
@@ -1554,6 +1599,8 @@ def main(argv):
             force_color = True
         elif a in ("--ai", "--ai-all"):
             use_ai = True
+        elif a == "--setup-ai":
+            return setup_ai()
         elif a == "--paste":
             src_label = "paste"
             if sys.stdin.isatty():
@@ -1644,23 +1691,33 @@ def main(argv):
                             got += 1
             else:
                 print("logtalk: --ai but no AI backend found "
-                      "(install Ollama, or set LOGTALK_AI_URL/KEY/MODEL)",
+                      "(run `logtalk --setup-ai`, or set "
+                      "LOGTALK_AI_URL/KEY/MODEL)",
                       file=sys.stderr)
 
+    colored = sys.stdout.isatty() or force_color
     if not only_summary:
+        first = True
         for line, e in zip(raw_list, explained):
+            if not first and show_source:
+                print()
+            first = False
             if show_source:
-                if sys.stdout.isatty() or force_color:
-                    print(f"\x1b[90m{line.strip()}\x1b[0m")
-                else:
-                    print(line.strip())
+                print((f"\x1b[90m{line.strip()}\x1b[0m" if colored
+                       else line.strip()))
+            # drop a redundant "prog:" lead-in when it just repeats the
+            # program the raw line already named
+            pm = SYSLOG_PREFIX.search(line)
+            prog = fields(line).get("comm") or (pm.group(1) if pm else "")
+            if prog and e.startswith(prog + ": "):
+                e = e[len(prog) + 2:]
             arrow = "  → "
-            if sys.stdout.isatty() or force_color:
+            if colored:
                 e = re.sub(r"\*\*(.+?)\*\*",
                            lambda m: "\x1b[1;33m" + m.group(1) + "\x1b[0;33m", e)
                 print(f"\x1b[33m{arrow}{e}\x1b[0m", flush=True)
             else:
-                print(f"{arrow}{e}", flush=True)
+                print(f"{arrow}{e.replace('**', '')}", flush=True)
 
     if not explained and not skipped:
         print("No log lines found in the input.", file=sys.stderr)
@@ -1668,7 +1725,12 @@ def main(argv):
     if want_summary and (explained or skipped):
         print()
         for p in summarize(explained, fsets, kinds, skipped):
-            print(p if p.startswith("tip") else ("## " + p))
+            if not colored:
+                p = p.replace('**', '')
+            if p.startswith((" ", "tip:", "(")):
+                print(p)
+            else:
+                print("## " + p)
 
     return 0
 

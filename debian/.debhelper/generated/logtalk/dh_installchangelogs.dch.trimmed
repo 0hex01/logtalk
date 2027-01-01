@@ -1,0 +1,7 @@
+logtalk (2.0-1) unstable; urgency=medium
+
+  * Initial Debian packaging.
+  * Renamed from aa-explain; ships /usr/bin/aa-explain symlink for
+    backwards compatibility.
+
+ -- Michael McClure <0hex01@primarymail.org>  Thu, 01 Jan 2026 17:30:00 -0500

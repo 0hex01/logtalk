@@ -1,0 +1,25 @@
+Source: logtalk
+Section: admin
+Priority: optional
+Maintainer: Michael McClure <0hex01@primarymail.org>
+Build-Depends: debhelper-compat (= 13)
+Rules-Requires-Root: no
+Standards-Version: 4.7.2
+Homepage: https://github.com/0hex01/logtalk
+Vcs-Browser: https://github.com/0hex01/logtalk
+Vcs-Git: https://github.com/0hex01/logtalk.git
+
+Package: logtalk
+Architecture: all
+Depends: ${misc:Depends}, python3
+Recommends: apparmor-utils
+Suggests: ollama
+Description: translate log lines into plain English
+ Logtalk reads log lines from files, standard input, the systemd
+ journal, dmesg, or the audit log, and explains each one in
+ layman's terms: which program acted, what it tried to do, and
+ what happened (including AppArmor/SELinux/seccomp denials).
+ .
+ Translations are produced by a built-in rule set; optionally a
+ local Ollama model or any OpenAI-compatible API (--ai) can
+ rewrite them into fuller explanations.

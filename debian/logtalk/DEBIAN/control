@@ -1,0 +1,20 @@
+Package: logtalk
+Version: 2.0-1
+Architecture: all
+Maintainer: Michael McClure <0hex01@primarymail.org>
+Installed-Size: 86
+Depends: python3
+Recommends: apparmor-utils
+Suggests: ollama
+Section: admin
+Priority: optional
+Homepage: https://github.com/0hex01/logtalk
+Description: translate log lines into plain English
+ Logtalk reads log lines from files, standard input, the systemd
+ journal, dmesg, or the audit log, and explains each one in
+ layman's terms: which program acted, what it tried to do, and
+ what happened (including AppArmor/SELinux/seccomp denials).
+ .
+ Translations are produced by a built-in rule set; optionally a
+ local Ollama model or any OpenAI-compatible API (--ai) can
+ rewrite them into fuller explanations.
