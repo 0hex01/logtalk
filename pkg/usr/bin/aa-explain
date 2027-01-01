@@ -261,11 +261,13 @@ def action(f):
 def outcome(f):
     result = f.get("apparmor", "").upper()
     if result == "DENIED":
-        return "but AppArmor's security policy **stopped it**", False
+        return ("but **AppArmor** — a built-in security feature that watches "
+                "what programs are allowed to do — **stopped it**"), False
     if result == "AUDIT":
-        return "and AppArmor allowed it (logged for auditing)", True
+        return "and AppArmor wrote it down for auditing", True
     if result == "ALLOWED":
-        return "and AppArmor **let it happen but logged it** — that rule set is in watch-only mode (it would have been stopped if enforcing)", True
+        return ("but AppArmor only **watched and wrote it down** — that rule set "
+                "is in watch-only mode, so nothing was actually blocked"), True
     if result in ("STATUS", "HINT"):
         return None, True
     return "and AppArmor recorded it", True
@@ -843,8 +845,17 @@ def explain(line):
     act = action(f)
     err = f.get("error")
     info = f.get("info")
-    who_s = who(f)
-    s = f"{who_s} wanted to {act} — {out}."
+    prog = f.get("comm") or f.get("name") or "a program"
+    prof = f.get("profile") or f.get("label") or ""
+    s = f"The program **{prog}** tried to {act} — {out}."
+    if prof and prof != "unconfined":
+        if result == "DENIED":
+            s += (f" {prog} is confined by the rule set `{prof}` — a list of things "
+                  f"it's allowed to do — and this wasn't on the list.")
+        else:
+            s += f" {prog} is confined by the rule set `{prof}`."
+    elif prof == "unconfined":
+        s += f" {prog} isn't confined by any rule set, so it has free rein."
     if info:
         s += f" ({info})"
     if err and result == "DENIED":
@@ -1054,7 +1065,11 @@ def main(argv):
             force_color = True
         elif a == "--paste":
             src_label = "paste"
-            raw = sys.stdin
+            if sys.stdin.isatty():
+                print("paste log lines below — Ctrl+D when done:\n", file=sys.stderr)
+                raw = list(sys.stdin)   # collect the whole paste, then translate
+            else:
+                raw = sys.stdin
         elif a == "--journal":
             lines = [l for l in sh_lines(["journalctl", "-b", "-n", "500", "--no-pager", "-o", "short"]) if audit_line(l)]
             src_label, raw = "journalctl -k -b", lines
@@ -1073,8 +1088,7 @@ def main(argv):
     if src_label is None and not files and sys.stdin.isatty():
         src_label, raw = auto_sources()
 
-    if src_label == "paste" and sys.stdin.isatty():
-        print("paste log lines below — Ctrl+D (or Ctrl+C) when done:\n", file=sys.stderr)
+
         if not raw:
             print("No AppArmor/SELinux/seccomp audit messages found in journalctl/dmesg/audit.log.",
                   file=sys.stderr)
