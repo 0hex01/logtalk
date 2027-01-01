@@ -327,8 +327,8 @@ def explain_selinux(line):
 GENERIC_RULES = []
 
 
-def rule(pattern):
-    r = re.compile(pattern)
+def rule(pattern, flags=0):
+    r = re.compile(pattern, flags)
     def deco(fn):
         GENERIC_RULES.append((r, fn))
         return fn
@@ -393,6 +393,36 @@ def _bt(m):
 def _sysd_fail(m):
     unit = m.group(1).rstrip('.')
     return f"the service **{unit} failed to start** — check `journalctl -u {unit}`"
+
+
+@rule(r'conversation failed|auth could not identify password')
+def _pam_conv(m):
+    return "the password prompt failed — the password couldn't be read (usually means it was cancelled or mistyped interactively)"
+
+
+@rule(r'a password is required')
+def _pw_required(m):
+    return "asked for a password but none was given — the command didn't run"
+
+
+@rule(r'incorrect password attempt')
+def _pw_wrong(m):
+    return "**sudo**: a wrong password was entered"
+
+
+@rule(r'authentication failure', re.IGNORECASE)
+def _auth_fail(m):
+    return "a login or password check **failed**"
+
+
+@rule(r'(?:q )?overrun, queuing locally')
+def _pa_overrun(m):
+    return "the audio buffer fell behind — sound may have stuttered briefly"
+
+
+@rule(r'should not be reached|GFileInfo created without')
+def _glib_warn(m):
+    return "an internal warning from the program's toolkit (GLib) — usually harmless"
 
 
 @rule(r'container (\w+) \S+.*\bname=(\S+)')
@@ -581,7 +611,9 @@ SYSLOG_PREFIX = re.compile(
 def explain_fallback(line):
     m = SYSLOG_PREFIX.search(line)
     who = m.group(1) if m else ("kernel" if re.match(r'^\[\s*\d', line) else "a program")
-    return f"a routine message from **{who}** — nothing unusual"
+    msg = line[m.end():].strip() if m else line.strip()
+    msg = msg[:110].rstrip() + ("…" if len(msg) > 110 else "")
+    return f"**{who}** says: {msg or '(empty message)'}"
 
 
 def explain(line):
