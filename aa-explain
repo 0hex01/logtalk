@@ -1177,7 +1177,7 @@ def explain_fallback(line):
             who = f"{who} ({d})"
     pm = m or SYSLOG_PREFIX.search(line)
     msg = (line[pm.end():].strip() if pm else line.strip()) or "(empty message)"
-    short = msg[:120].rstrip() + ("…" if len(msg) > 120 else "")
+    short = msg
     for r, gloss in GLOSSES:
         if r.search(msg):
             return f"**{who}**: {gloss}. (what it logged: «{short}»)"
