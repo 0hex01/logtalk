@@ -640,6 +640,99 @@ def _sysd_fail(m):
             f"To see why, run `sudo journalctl -u {unit}`.")
 
 
+@rule(r'^\s*Profile:\s*(\S+)', re.IGNORECASE)
+def _aa_profile(m):
+    return f"aa-logprof is asking about the rule set `{m.group(1)}` — the permissions file for that program"
+
+
+@rule(r'^\s*Path:\s*(\S+)', re.IGNORECASE)
+def _aa_path(m):
+    g = gloss_target(m.group(1))
+    return (f"the file the program tried to touch was `{m.group(1)}`"
+            + (f" — {g}" if g else ""))
+
+
+@rule(r'^\s*New Mode:\s*(\S+)', re.IGNORECASE)
+def _aa_mode(m):
+    mode = m.group(1)
+    what = {"r": "read", "w": "write", "rw": "read and write", "x": "run",
+            "ix": "run under this rule set", "px": "run under its own rule set",
+            "a": "append"}.get(mode.strip(','), mode)
+    return f"the suggested permission is `{mode}` — meaning **{what}**"
+
+
+@rule(r'^\s*Severity:\s*(\d+)', re.IGNORECASE)
+def _aa_sev(m):
+    n = int(m.group(1))
+    scale = "harmless" if n <= 3 else "worth a look" if n <= 6 else "dangerous — sensitive"
+    return f"aa-logprof rates this access **{n}/10** — {scale}"
+
+
+@rule(r'Complain-mode changes:', re.IGNORECASE)
+def _aa_complain(m):
+    return "the changes below apply to a rule set that's in watch-only mode"
+
+
+@rule(r'Reading log entries', re.IGNORECASE)
+def _aa_read(m):
+    return "it's reading the recorded AppArmor denials from the logs"
+
+
+@rule(r'Updating AppArmor profiles', re.IGNORECASE)
+def _aa_upd(m):
+    return "it's writing updated rule sets to `/etc/apparmor.d/`"
+
+
+@rule(r'Writing updated profile for (\S+)', re.IGNORECASE)
+def _aa_write(m):
+    return f"it's saving the updated rule set for `{m.group(1).rstrip('.')}`"
+
+
+@rule(r'Profiling:\s*(\S+)', re.IGNORECASE)
+def _aa_profiling(m):
+    return f"**aa-genprof** is now watching `{m.group(1)}` run and recording everything it does, to build its rule set"
+
+
+@rule(r'apparmor module is loaded', re.IGNORECASE)
+def _aa_loaded(m):
+    return "AppArmor is active on this system"
+
+
+@rule(r'(\d+) profiles? (?:is|are) loaded', re.IGNORECASE)
+def _aa_nprof(m):
+    return f"{m.group(1)} rule set(s) are loaded into the kernel right now"
+
+
+@rule(r'(\d+) profiles? are in (enforce|complain) mode', re.IGNORECASE)
+def _aa_modes(m):
+    mode = "actually blocking violations" if m.group(2) == "enforce" else "watch-only — logging but not blocking"
+    return f"{m.group(1)} rule set(s) are in **{m.group(2)}** mode — {mode}"
+
+
+@rule(r'^\s*\[(\d+)\s*-\s*(.+?)\]\s*$')
+def _aa_choice(m):
+    return f"it's offering a choice: allow `{m.group(2).strip()}` — pick the number to allow that access"
+
+
+@rule(r'Setting (\S+) to complain mode', re.IGNORECASE)
+def _aa_setcomplain(m):
+    return f"the rule set `{m.group(1)}` is now watch-only — it logs violations but doesn't block them"
+
+
+@rule(r'Disabling (\S+)\.', re.IGNORECASE)
+def _aa_disable(m):
+    return f"the rule set `{m.group(1)}` was disabled — `{m.group(1)}` is no longer restricted at all"
+
+
+@rule(r'AppArmor parser error.*?at line (\d+)(?: of (\S+))?:\s*(.*)', re.IGNORECASE)
+def _aa_parser(m):
+    where = f" of `{m.group(2)}`" if m.group(2) else ""
+    detail = m.group(3) or ""
+    return (f"the AppArmor rule-file reader hit a **syntax error** at line {m.group(1)}{where}"
+            + (f" — {detail}" if detail else "")
+            + ". The rule set can't load until that's fixed")
+
+
 @rule(r'conversation failed|auth could not identify password')
 def _pam_conv(m):
     return "The password prompt **couldn't read a password** — usually that means it was cancelled (Esc/Ctrl+C) or no one was there to type it."
@@ -1016,6 +1109,8 @@ def explain_generic(line):
                 mm = re.match(r'(?:\w+ +\d+ [\d:]+ )?\S+ (\S+?)(?:\[\d+\])?: ', line)
                 if mm and (line.lstrip().startswith(';') or line.lstrip().startswith(';;')):
                     mm = None
+                if mm and mm.group(1) in ("Profile","Path","Mode","Severity","New","QUESTION","ANSWER","flags","WHEN","EDNS","MSG"):
+                    mm = None
                 if mm and mm.group(1) not in ("kernel:", "audit:"):
                     src = mm.group(1).split('/')[-1].split(':')[0].split('[')[0]
                 return (f"{src}: " if src else "") + out
@@ -1102,7 +1197,7 @@ def explain(line):
         return explain_selinux(line)
     if "SECCOMP" in line or "type=1326" in line:
         return explain_seccomp(line)
-    if "apparmor" not in line:
+    if 'apparmor="' not in line:
         return explain_generic(line)
     f = fields(line)
     result = f.get("apparmor", "").upper()
