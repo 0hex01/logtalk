@@ -426,6 +426,67 @@ def _glib_warn(m):
     return "an internal warning from the program's toolkit (GLib) — usually harmless"
 
 
+@rule(r'<<>> DiG (\S+) <<>> (\w+\s+\S+)', re.IGNORECASE)
+def _dig_header(m):
+    return f"this is **dig** (a DNS lookup tool) version {m.group(1)} — it's looking up `{m.group(2)}`"
+
+
+@rule(r'status: (\w+)', re.IGNORECASE)
+def _dig_status(m):
+    st = m.group(1).upper()
+    meaning = {"NOERROR": "the lookup worked — the name exists",
+               "NXDOMAIN": "the name does **not exist**",
+               "SERVFAIL": "the DNS server failed to answer",
+               "REFUSED": "the DNS server refused to answer"}.get(st, f"the server replied with status {st}")
+    return f"DNS answer: {meaning}"
+
+
+@rule(r';; QUESTION SECTION', re.IGNORECASE)
+def _dig_q(m):
+    return "what it asked the DNS server (the question part of the reply)"
+
+
+@rule(r';; ANSWER SECTION', re.IGNORECASE)
+def _dig_a(m):
+    return "the answers the DNS server gave back — the actual results"
+
+
+@rule(r'(\S+)\s+\d+\s+IN\s+SRV\s+\d+\s+\d+\s+(\d+)\s+(\S+)', re.IGNORECASE)
+def _srv_rec(m):
+    return f"result: the service at `{m.group(1).rstrip('.')}` lives at **{m.group(3).rstrip('.')}** on port **{m.group(2)}**"
+
+
+@rule(r'(\S+)\s+\d+\s+IN\s+(A|AAAA)\s+(\S+)', re.IGNORECASE)
+def _a_rec(m):
+    return f"result: `{m.group(1).rstrip('.')}` points at the address **{m.group(3)}**"
+
+
+@rule(r';; Query time: (\d+) msec', re.IGNORECASE)
+def _dig_time(m):
+    return f"the DNS lookup took {m.group(1)} milliseconds"
+
+
+@rule(r';; SERVER: ([^ (]+)', re.IGNORECASE)
+def _dig_server(m):
+    host, _, port = m.group(1).partition('#')
+    return f"it asked the DNS server at {host}" + (f" (port {port})" if port else "")
+
+
+@rule(r';; MSG SIZE\s+rcvd: (\d+)', re.IGNORECASE)
+def _dig_size(m):
+    return f"the reply was {m.group(1)} bytes"
+
+
+@rule(r';; (Got answer|OPT PSEUDOSECTION|EDNS|flags:|WHEN:|global options)', re.IGNORECASE)
+def _dig_misc(m):
+    return "technical details of the DNS reply (header flags, format) — safe to ignore"
+
+
+@rule(r"^(?:;;|;)\s*", 0)
+def _dig_comment(m):
+    return "part of the dig output above — a comment/note line"
+
+
 @rule(r"(?:run|try) your system'?s equivalent of:?\s*(.+)", re.IGNORECASE)
 def _run_equiv(m):
     cmd = re.sub(r'(\s+\w+=\S+)+\s*$', '', m.group(1)).strip()
