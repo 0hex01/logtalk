@@ -425,6 +425,17 @@ def _glib_warn(m):
     return "an internal warning from the program's toolkit (GLib) — usually harmless"
 
 
+@rule(r"(?:run|try) your system'?s equivalent of:?\s*(.+)", re.IGNORECASE)
+def _run_equiv(m):
+    cmd = re.sub(r'(\s+\w+=\S+)+\s*$', '', m.group(1)).strip()
+    return f"it's suggesting you run this command to diagnose the problem: `{cmd}`"
+
+
+@rule(r'\bdig\s+(srv|SRV)\s+(\S+)', re.IGNORECASE)
+def _dig_srv(m):
+    return f"`{m.group(0).split(None,1)[0]}` is a DNS lookup tool — it's being used to check the service record `{m.group(2)}` (the address where the tunnel service lives)"
+
+
 @rule(r'\d+\.\s+ensure that (.+)', re.IGNORECASE)
 def _ensure_step(m):
     step = re.sub(r'(\s+\w+=\S+)+\s*$', '', m.group(1)).rstrip('.')
