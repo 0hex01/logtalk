@@ -755,6 +755,13 @@ def explain_fallback(line):
     return f"**{who}** logged a message: «{short}»"
 
 
+def safe(it):
+    try:
+        yield from it
+    except KeyboardInterrupt:
+        return
+
+
 def explain(line):
     """-> str or None for lines that aren't explainable."""
     if "avc:" in line:
@@ -817,20 +824,70 @@ def summarize(explained, fsets, kinds):
         t = f.get("name") or f.get("peer") or f.get("capname")
         if t:
             c_target[t] += 1
-    notable = Counter(e for e in explained if not is_routine(e))
+    FAIL_W = ("stopped it", "failed", "didn't work", "refused", "killed",
+              "blocked", "couldn't", "gave up", "lost its", "wrong password",
+              "does not exist", "doesn't exist", "crashed", "error")
+    OK_W = ("worked", "started", "succeeded", "accepted", "lives at",
+            "exists", "loaded", "took", "reached", "logged in", "accepting")
+    notable, bad, good = Counter(), Counter(), Counter()
     routine = Counter()
     for e in explained:
         if is_routine(e):
             mm = re.match(r"\*\*(.+?)\*\*", e)
             routine[mm.group(1) if mm else "?"] += 1
+            continue
+        notable[e] += 1
+        low = e.lower()
+        (bad if any(w in low for w in FAIL_W)
+         else good if any(w in low for w in OK_W) else notable).popitem() if False else None
+        if any(w in low for w in FAIL_W):
+            bad[e] += 1
+        elif any(w in low for w in OK_W):
+            good[e] += 1
+    fixes = []
+    def add_fix(c): 
+        if c not in fixes: fixes.append(c)
+    for e, n in bad.items():
+        low = e.lower()
+        if "stopped it" in low or "blocked" in low:
+            add_fix("AppArmor blocked something — if that program is broken, loosen its rule set with `sudo aa-logprof`")
+        if "failed to start" in low or "crashing and restarting" in low:
+            add_fix("a service is failing — see why with `journalctl -u <service>`")
+        if "refused" in low:
+            add_fix("a connection was refused — the thing it tried to reach is probably off; start it or check its address")
+        if "login failed" in low or "wrong password" in low:
+            add_fix("a login failed — if you weren't logging in, someone may be guessing passwords; check the source address")
+        if "not exist" in low:
+            add_fix("a name didn't exist — check for a typo or check your network/DNS")
+        if "out of memory" in low:
+            add_fix("the system ran out of memory — close programs or add swap/RAM")
+        if "disk/filesystem" in low:
+            add_fix("disk trouble — back up now and check health with `sudo smartctl -a /dev/sdX`")
+        if "segfault" in low or "crashed" in low:
+            add_fix("a program crashed — that's a bug; update it or report it")
+        if "password" in low and ("required" in low or "prompt failed" in low):
+            add_fix("sudo needed a password it didn't get — run it again and type the password")
+        if "lost its" in low:
+            add_fix("it lost a connection — usually network hiccup; it will retry on its own")
     parts = []
     parts.append(f"{len(explained)} line(s) translated — {sum(notable.values())} noteworthy, {sum(routine.values())} routine chatter")
-    if notable:
-        parts.append("what happened, in plain terms:")
-        for e, n in notable.most_common(20):
+    if bad:
+        parts.append("what went WRONG:")
+        for e, n in bad.most_common(15):
             parts.append(f"  * {e}" + (f" ({n}x)" if n > 1 else ""))
-        if len(notable) > 20:
-            parts.append(f"  * …and {len(notable)-20} other kinds of events")
+    if good:
+        parts.append("what worked / normal events:")
+        for e, n in good.most_common(10):
+            parts.append(f"  * {e}" + (f" ({n}x)" if n > 1 else ""))
+    other = notable - bad - good
+    if other:
+        parts.append("other noteworthy events:")
+        for e, n in other.most_common(10):
+            parts.append(f"  * {e}" + (f" ({n}x)" if n > 1 else ""))
+    if fixes:
+        parts.append("suggested fixes:")
+        for fx in fixes:
+            parts.append(f"  -> {fx}")
     if routine:
         top = ", ".join(f"{p} ({n})" for p, n in routine.most_common(8))
         parts.append(f"routine chatter from: {top}")
@@ -946,7 +1003,7 @@ def main(argv):
         src_label, raw = auto_sources()
 
     if src_label == "paste" and sys.stdin.isatty():
-        print("paste log lines below — Ctrl+D when done:\n", file=sys.stderr)
+        print("paste log lines below — Ctrl+D (or Ctrl+C) when done:\n", file=sys.stderr)
         if not raw:
             print("No AppArmor/SELinux/seccomp audit messages found in journalctl/dmesg/audit.log.",
                   file=sys.stderr)
@@ -961,7 +1018,7 @@ def main(argv):
     explained, fsets, kinds = [], [], []
     skipped = 0
     esc = re.compile(r'\x1b\[[0-9;?]*[A-Za-z~]|\x1b.')
-    for line in raw:
+    for line in safe(raw):
         line = esc.sub('', line).rstrip('\r\n')
         if not line.strip():
             continue
