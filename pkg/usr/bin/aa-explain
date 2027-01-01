@@ -735,6 +735,8 @@ def explain_generic(line):
                 # prefix with the source program when the line names one
                 src = ""
                 mm = re.match(r'(?:\w+ +\d+ [\d:]+ )?\S+ (\S+?)(?:\[\d+\])?: ', line)
+                if mm and (line.lstrip().startswith(';') or line.lstrip().startswith(';;')):
+                    mm = None
                 if mm and mm.group(1) not in ("kernel:", "audit:"):
                     src = mm.group(1).split('/')[-1].split(':')[0].split('[')[0]
                 return (f"{src}: " if src else "") + out
@@ -854,8 +856,15 @@ def explain(line):
 ROUTINE_MARKERS = ("logged a message", ": ", "says:")
 
 
+META = ("the answers the DNS server gave back", "what it asked the DNS server",
+        "part of the dig output", "extension settings", "dig's own settings",
+        "the DNS server's reply follows", "the reply envelope",
+        "technical details", "comment/note")
+
+
 def is_routine(e):
-    return "logged a message" in e or "what it logged:" in e or "nothing unusual" in e
+    return ("logged a message" in e or "what it logged:" in e
+            or "nothing unusual" in e or any(x in e for x in META))
 
 
 def summarize(explained, fsets, kinds, skipped=0):
