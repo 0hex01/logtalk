@@ -797,6 +797,13 @@ def explain(line):
     return s
 
 
+ROUTINE_MARKERS = ("logged a message", ": ", "says:")
+
+
+def is_routine(e):
+    return "logged a message" in e or "what it logged:" in e or "nothing unusual" in e
+
+
 def summarize(explained, fsets, kinds):
     c_result = Counter()
     c_kind = Counter(kinds)
@@ -810,7 +817,23 @@ def summarize(explained, fsets, kinds):
         t = f.get("name") or f.get("peer") or f.get("capname")
         if t:
             c_target[t] += 1
+    notable = Counter(e for e in explained if not is_routine(e))
+    routine = Counter()
+    for e in explained:
+        if is_routine(e):
+            mm = re.match(r"\*\*(.+?)\*\*", e)
+            routine[mm.group(1) if mm else "?"] += 1
     parts = []
+    parts.append(f"{len(explained)} line(s) translated — {sum(notable.values())} noteworthy, {sum(routine.values())} routine chatter")
+    if notable:
+        parts.append("what happened, in plain terms:")
+        for e, n in notable.most_common(20):
+            parts.append(f"  * {e}" + (f" ({n}x)" if n > 1 else ""))
+        if len(notable) > 20:
+            parts.append(f"  * …and {len(notable)-20} other kinds of events")
+    if routine:
+        top = ", ".join(f"{p} ({n})" for p, n in routine.most_common(8))
+        parts.append(f"routine chatter from: {top}")
     parts.append(f"{len(explained)} explained line(s): "
                  + ", ".join(f"{v} {k}" for k, v in c_kind.most_common())
                  + (" — " + ", ".join(f"{v} {k}" for k, v in c_result.most_common())
@@ -937,7 +960,11 @@ def main(argv):
         print(f"# source: {src_label}\n")
     explained, fsets, kinds = [], [], []
     skipped = 0
+    esc = re.compile(r'\x1b\[[0-9;?]*[A-Za-z~]|\x1b.')
     for line in raw:
+        line = esc.sub('', line).rstrip('\r\n')
+        if not line.strip():
+            continue
         e = explain(line)
         if not e:
             e = explain_fallback(line)
@@ -969,8 +996,7 @@ def main(argv):
         print()
         for p in summarize(explained, fsets, kinds):
             print(p if p.startswith("tip") else ("## " + p))
-        if skipped:
-            print(f"({skipped} routine message(s) with no specific rule)")
+
     return 0
 
 
