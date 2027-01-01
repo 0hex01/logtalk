@@ -14,3 +14,7 @@ clean:
 	rm -f aa-explain_*_all.deb
 
 .PHONY: package test clean
+
+demo:
+	@echo "needs root — running: sudo ./demo.sh"
+	sudo ./demo.sh
