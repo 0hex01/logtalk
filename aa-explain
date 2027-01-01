@@ -394,24 +394,44 @@ def _sysd_fail(m):
     return f"the service **{unit} failed to start** — check `journalctl -u {unit}`"
 
 
+@rule(r'container (\w+) \S+.*\bname=(\S+)')
+def _container(m):
+    action = {"create": "created", "init": "initialized", "start": "started",
+              "die": "exited", "stop": "stopped", "kill": "killed",
+              "remove": "removed", "exec": "ran a command inside"}.get(m.group(1), m.group(1))
+    return f"container **{m.group(2).rstrip(',')}** {action}"
+
+
 @rule(r'Started (.+?)\.?$')
 def _sysd_start(m):
-    return f"started: {m.group(1).rstrip('.')}"
+    u = m.group(1).rstrip('.')
+    if ' - ' in u:
+        n, d = u.split(' - ', 1)
+        return f"the service **{n}** ({d}) started"
+    return f"the service **{u}** started"
 
 
 @rule(r'(?:Stopped|Stopping) (.+?)\.?$')
 def _sysd_stop(m):
-    return f"stopped: {m.group(1).rstrip('.')}"
+    u = m.group(1).rstrip('.')
+    if ' - ' in u:
+        n, d = u.split(' - ', 1)
+        return f"the service **{n}** ({d}) stopped"
+    return f"the service **{u}** stopped"
 
 
 @rule(r'Reached target (.+?)\.?$')
 def _sysd_target(m):
-    return f"boot stage reached: {m.group(1).rstrip('.')}"
+    u = m.group(1).rstrip('.')
+    n = u.split(' - ')[0]
+    return f"startup milestone reached: **{n}**"
 
 
 @rule(r'Listening on (.+?)\.?$')
 def _sysd_listen(m):
-    return f"now listening: {m.group(1).rstrip('.')}"
+    u = m.group(1).rstrip('.')
+    n = u.split(' - ')[0]
+    return f"**{n}** is now accepting connections"
 
 
 @rule(r'(\S+): Main process exited, code=(\w+), status=(\S+)')
