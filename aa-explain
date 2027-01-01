@@ -22,8 +22,8 @@ Options:
     --no-source   don't print the raw log line before each translation
     --color       force colored output even when piping (use with `less -R`)
     --paste       paste mode: type/paste log lines, blank line to finish
-    --ai          let an AI rewrite lines the rules couldn't explain
-    --ai-all      let an AI rewrite every line (slower; rules stay as backup)
+    --ai          let a local AI rewrite every line into plain English
+                  (slower; rule translations stay as backup)
                   backends: local Ollama (auto-detected) or set
                   AA_EXPLAIN_AI_URL / AA_EXPLAIN_AI_KEY / AA_EXPLAIN_AI_MODEL
                   for any OpenAI-compatible API
@@ -1169,12 +1169,14 @@ GLOSSES = [(re.compile(k, re.IGNORECASE), g) for k, g in GLOSSES]
 
 
 _AI_PROMPT = """You are aa-explain, a log translator for complete beginners.
-For each numbered log line, write one plain-English paragraph: what program or
-command acted, what it was trying to do, what happened, and what any file,
-device, or technical term actually is. Name real programs and files; explain
-jargon (AppArmor, SIGTERM, cgroup, ...) in a few words each. Be accurate, calm,
-no fluff. Reply with the same numbers, one translation each, nothing else.
-Keep the line's own wording in quotes when it matters."""
+The user will paste numbered log lines and ask you to explain them.
+For each line, write one plain-English paragraph: name the real program or
+command that acted, say what it tried to do, what actually happened, and what
+any file, device, or technical term actually is. Explain jargon (AppArmor,
+SIGTERM, DENIED, cgroup, ...) in a few words each — e.g. "AppArmor, a built-in
+security feature, blocked it" not "it tried to DENIED". Past tense for events
+that happened. Be accurate and calm; never invent facts not in the line.
+Reply with the same numbers, one paragraph each, nothing else."""
 
 _ai_cache = {}
 
@@ -1199,6 +1201,25 @@ def ai_backend():
         pass
     return None
 
+def _spin(label):
+    """Blinking thinking indicator on stderr while the AI works."""
+    import itertools, threading, time
+    stop = threading.Event()
+    if not sys.stderr.isatty():
+        return stop
+    def run():
+        for ch in itertools.cycle("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"):
+            if stop.is_set():
+                break
+            sys.stderr.write(f"\r\x1b[36m{ch}\x1b[0m {label}   ")
+            sys.stderr.flush()
+            time.sleep(0.08)
+        sys.stderr.write("\r\x1b[K")
+        sys.stderr.flush()
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return stop
+
 def ai_explain_batch(lines):
     """Ask the LLM to translate `lines` (list of raw strings).
     Returns {index: translation}. Silent empty dict on any failure."""
@@ -1207,17 +1228,23 @@ def ai_explain_batch(lines):
         return {}
     url, key, model = be
     import json, urllib.request
-    numbered = "\n".join(f"{i+1}: {l.strip()}" for i, l in enumerate(lines))
+    numbered = ("Please explain these log lines:\n" +
+                "\n".join(f"{i+1}: {l.strip()}" for i, l in enumerate(lines)))
     body = {"model": model, "temperature": 0.2,
             "messages": [{"role": "system", "content": _AI_PROMPT},
                          {"role": "user", "content": numbered}]}
     req = urllib.request.Request(url, json.dumps(body).encode(),
                                  {"Content-Type": "application/json",
                                   **({"Authorization": "Bearer " + key} if key else {})})
+    spin = _spin(f"thinking... ({len(lines)} line(s) for the AI)")
     try:
-        txt = json.load(urllib.request.urlopen(req, timeout=60))                ["choices"][0]["message"]["content"]
+        txt = json.load(urllib.request.urlopen(req, timeout=120))["choices"][0]["message"]["content"]
+    except KeyboardInterrupt:
+        return {"__interrupted__": True}
     except Exception:
         return {}
+    finally:
+        spin.set()
     out = {}
     for l in txt.splitlines():
         m = re.match(r"\s*(\d+)[.:)]\s*(.+)", l)
@@ -1503,7 +1530,7 @@ def auto_sources():
 def main(argv):
     files, want_summary, only_summary, src_label = [], True, False, None
     show_source, force_color = True, False
-    use_ai = None
+    use_ai = False
     args = argv[1:]
     i = 0
     while i < len(args):
@@ -1522,10 +1549,8 @@ def main(argv):
             show_source = False
         elif a == "--color":
             force_color = True
-        elif a == "--ai":
-            use_ai = "fallback"          # only lines the rules couldn't explain
-        elif a == "--ai-all":
-            use_ai = "all"               # every line, rules are a backup
+        elif a in ("--ai", "--ai-all"):
+            use_ai = True
         elif a == "--paste":
             src_label = "paste"
             if sys.stdin.isatty():
@@ -1589,8 +1614,7 @@ def main(argv):
 
     if use_ai and explained:
         # collect raw candidate lines for the AI pass
-        cand = [i for i, e in enumerate(explained)
-                if use_ai == "all" or is_fallback(e)]
+        cand = list(range(len(explained)))
         if cand:
             backend = ai_backend()
             if backend:
