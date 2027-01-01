@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""aa-explain — translate AppArmor log lines into plain English.
+"""aa-explain — translate log lines into plain English.
+
+Understands AppArmor, SELinux, and seccomp audit lines, plus common
+kernel/systemd/auth/crash/network log patterns. Lines it doesn't
+recognize are passed through unchanged.
 
 Usage:
-    aa-explain [FILE ...]     explain AppArmor lines in files (or stdin)
-    aa-explain --journal      explain AppArmor lines from journalctl -k
-    aa-explain --dmesg        explain AppArmor lines from dmesg
-    aa-explain --audit        explain AppArmor lines from /var/log/audit/audit.log
+    aa-explain [FILE ...]     explain log lines in files (or stdin)
+    aa-explain --journal      explain lines from this boot's journal
+    aa-explain --dmesg        explain lines from dmesg (kernel ring buffer)
+    aa-explain --audit        explain lines from /var/log/audit/audit.log
     aa-explain                auto-detect: journal, then dmesg, then audit.log
 
 Piping works too:
@@ -26,17 +30,17 @@ import subprocess
 import sys
 from collections import Counter
 
-VERSION = "1.2"
+VERSION = "2.0"
 
 FIELD_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
 # file-mask letters -> plain verb
 MASK_WORDS = {
-    "r": "read",
-    "w": "write to",
-    "a": "append to",
-    "x": "execute",
-    "m": "memory-map (as executable)",
+    "r": "read the file",
+    "w": "write to the file",
+    "a": "add to the end of the file",
+    "x": "run as a program",
+    "m": "load into memory as code",
     "k": "lock",
     "l": "link",
 }
@@ -111,9 +115,9 @@ def who(f):
     prof = f.get("profile") or f.get("label")
     label = f"**{prog}**"
     if prof and prof != "unconfined":
-        label += f" (running under the `{prof}` profile)"
+        label += f" (rule set `{prof}`)"
     elif prof == "unconfined":
-        label += " (unconfined — no profile)"
+        label += " (no rule set)"
     return label
 
 
@@ -125,20 +129,22 @@ def action(f):
     peer = f.get("peer")
 
     if op in ("open", "truncate", "getattr", "setattr", "file_lock"):
-        verb = {"getattr": "inspect", "setattr": "change attributes of",
-                "truncate": "truncate", "file_lock": "lock"}.get(op, mask)
+        verb = {"getattr": "look at the details (size, permissions) of",
+                "setattr": "change the settings (permissions, times) of",
+                "truncate": "erase the contents of",
+                "file_lock": "lock"}.get(op, mask)
         return f"{verb} `{name}`" if name else f"{verb} a file"
     if op == "exec" or (op == "file_mmap" and "x" in (f.get("denied_mask") or "")):
-        return f"run `{name}`" if name else "run a program"
+        return f"run the program `{name}`" if name else "run a program"
     if op in ("mkdir",):
-        return f"create the directory `{name}`"
+        return f"create the folder `{name}`"
     if op in ("rmdir",):
-        return f"remove the directory `{name}`"
+        return f"remove the folder `{name}`"
     if op in ("unlink",):
-        return f"delete `{name}`"
+        return f"delete the file `{name}`"
     if op == "link":
         tgt = f.get('name2') or f.get('target') or "a new name"
-        return f"hard-link `{tgt}` as `{name}`"
+        return f"make `{name}` a hard-link (second name) for `{tgt}`"
     if op == "rename" or op.startswith("rename_"):
         other = f.get('name2') or f.get('target')
         if op == "rename_dest":
@@ -146,102 +152,105 @@ def action(f):
             return s + f" (overwriting `{other}`)" if other else s
         return f"rename `{name}` to `{other or 'a new name'}`"
     if op == "mknod":
-        return f"create the device/special file `{name}`"
+        return f"create the device file `{name}`"
     if op == "file_mmap":
-        return f"memory-map `{name}`"
+        return f"load `{name}` into memory"
     if op in ("mount",):
-        return f"mount `{name}`" + (f" as {f.get('fstype')}" if f.get("fstype") else "")
+        return f"attach (mount) the filesystem `{name}`" + (f" as {f.get('fstype')}" if f.get("fstype") else "")
     if op in ("umount", "unmount"):
-        return f"unmount `{name}`"
+        return f"detach (unmount) `{name}`"
     if op in ("remount",):
         return f"remount `{name}`"
     if op == "capable":
         cap = f.get("capname", "")
-        desc = CAP_WORDS.get(cap, f"use the {cap} capability")
-        return desc
+        desc = CAP_WORDS.get(cap, "do privileged things")
+        return f"use administrator powers (`{cap}`: {desc})"
     if op == "ptrace":
         tgt = peer or f.get("target") or "another process"
-        return f"inspect/trace `{tgt}`"
+        return f"peek inside the running program `{tgt}` (debugging)"
     if op == "signal":
         sig = SIG_NAMES.get(f.get("signal", ""), f.get("signal", "a"))
         tgt = peer or "another process"
-        return f"send {sig} to `{tgt}`"
+        return f"send a {sig} to the program `{tgt}`"
     if op in ("create", "connect", "bind", "listen", "accept", "sendmsg", "recvmsg", "getsockname", "getpeername", "setsockopt", "getsockopt"):
         fam = f.get("family", "")
         proto = f.get("protocol", "")
         sock = f.get("sock_type", "")
         # unix-socket records often omit family= and just carry a path
         if fam == "unix" or name.startswith(("/", "@")):
-            net = f"the unix socket `{name}`" if name else "a unix socket"
+            net = f"another program through the local channel `{name}`" if name else "another program through a local channel"
         else:
             proto = {"6": "tcp", "17": "udp", "1": "icmp",
                      "58": "icmpv6"}.get(proto, proto)
-            kind = {"tcp": "TCP", "udp": "UDP", "raw": "raw"}.get(
-                proto, sock or proto or fam or "network")
-            net = f"a {kind} socket ({fam} family)" if fam else f"a {kind} socket"
-        verb = {"create": "create", "connect": "connect to",
-                "bind": "bind", "listen": "listen on",
+            kind = {"tcp": "a TCP internet connection", "udp": "a UDP connection",
+                    "raw": "a raw network connection"}.get(
+                proto, f"a network socket ({sock or proto or fam or 'unknown type'})")
+            net = kind
+        verb = {"create": "open", "connect": "open",
+                "bind": "claim an address on", "listen": "listen for connections on",
                 "accept": "accept a connection on",
                 "sendmsg": "send data over", "recvmsg": "receive data over"}.get(op, "use")
         peer_s = f" to `{peer}`" if op == "connect" and peer else ""
+        if op == "connect":
+            return f"connect to {net}{peer_s}"
         return f"{verb} {net}{peer_s}"
     if op.startswith("dbus"):
         member = f.get("member", "")
-        what = {"dbus_send": "send a D-Bus message",
-                "dbus_method_call": f"call the D-Bus method `{member}`" if member else "call a D-Bus method",
-                "dbus_receive": "receive D-Bus messages",
-                "dbus_bind": "own a D-Bus name",
-                "dbus_acquire": f"own the D-Bus name `{name}`" if name else "own a D-Bus name",
-                "dbus_eavesdrop": "eavesdrop on D-Bus"}.get(op, "use D-Bus")
+        what = {"dbus_send": "send a message",
+                "dbus_method_call": f"call `{member}`" if member else "make a request",
+                "dbus_receive": "receive messages",
+                "dbus_bind": "register a name",
+                "dbus_acquire": f"register the name `{name}`" if name else "register a name",
+                "dbus_eavesdrop": "eavesdrop"}.get(op, "talk")
         bus = f.get("bus", "")
         nm = f.get("path") or f.get("interface") or (f.get("name") if op != "dbus_method_call" else "")
         tgt = peer or f.get("label") or ""
-        s = what + (f" on the {bus} bus" if bus else "")
-        s += f" (`{nm}`)" if nm else ""
+        s = what
+        if nm:
+            s += f" on `{nm}`"
+        s += f" over the {bus or 'system'} message bus (D-Bus)"
         s += f" with `{tgt}`" if tgt else ""
         return s
     if op in ("profile_replace", "profile_load"):
-        return f"load the AppArmor profile `{name}`"
+        return f"load the rule set `{name}`"
     if op == "profile_remove":
-        return f"unload the AppArmor profile `{name}`"
+        return f"unload the rule set `{name}`"
     if op == "change_profile":
-        return f"switch to the profile `{name}`"
+        return f"switch to the rule set `{name}`"
     if op == "change_hat":
-        return f"switch to the hat `{name}`"
+        return f"switch to the sub-rule `{name}`"
     if op == "change_onexec":
-        return f"switch profile on exec to `{name}`"
+        return f"switch rule set on the next program launch (`{name}`)"
     if op == "sysctl":
-        return f"read/write the sysctl `{name}`"
+        return f"change the kernel setting `{name}`"
     if op in ("quotactl", "quotactl_fs", "quotaon", "quotaoff", "getquota", "setquota"):
-        return "manage filesystem quotas"
+        return "manage disk quotas"
     if op == "pivot_root":
-        return f"change the root filesystem to `{name}`"
+        return f"swap the whole filesystem root to `{name}`"
     if op == "userns_create":
-        return "create a user namespace"
+        return "create a user namespace (a private mini-container)"
     if op == "userns_restrict":
-        return "restrict user namespace creation"
+        return "restrict who can create user namespaces"
     if op == "io_uring" or op.startswith("io_uring"):
-        return "use io_uring" + (" (sqpoll worker)" if "sqpoll" in op else "")
+        return "use io_uring (a fast kernel I/O interface)"
     if op == "rlimit":
-        return f"raise a resource limit ({name or 'limit'})"
+        return f"raise its own resource limit ({name or 'limit'})"
     if op in ("setxattr", "getxattr", "listxattr", "removexattr", "xattr"):
         verb = {"setxattr": "set", "getxattr": "read", "listxattr": "list",
                 "removexattr": "remove"}.get(op, "use")
-        return f"{verb} extended attributes on `{name}`"
+        return f"{verb} metadata tags (extended attributes) on `{name}`"
     if op.startswith("posix_mqueue") or op.startswith("mqueue"):
-        return f"use POSIX message queue `{name}`"
+        return f"use the message queue `{name}` (a program-to-program mailbox)"
     if op == "file_inherit" or op == "file_receive":
-        return f"receive the open file `{name}` over a socket"
+        return f"receive the open file `{name}` from another program"
     if op == "bdev":
-        return f"{mask} the block device `{name}`"
-    if op == "dbus_acquire":
-        return f"own the D-Bus name `{name}`"
+        return f"{mask} the disk/block device `{name}`"
     if op == "sock_shutdown":
-        return "shut down a socket"
+        return "close a network socket"
     if op == "chown":
-        return f"change ownership of `{name}`"
+        return f"change who owns `{name}`"
     if op == "chmod":
-        return f"change permissions on `{name}`"
+        return f"change the permissions of `{name}`"
     if op:
         return f"{mask} `{name}`" if name else f"perform `{op}` {mask}"
     return f"{mask} `{name}`" if name else "do something"
@@ -250,14 +259,14 @@ def action(f):
 def outcome(f):
     result = f.get("apparmor", "").upper()
     if result == "DENIED":
-        return "blocked it", False
+        return "but AppArmor's security policy **stopped it**", False
     if result == "AUDIT":
-        return "logged it (audit — was allowed)", True
+        return "and AppArmor allowed it (logged for auditing)", True
     if result == "ALLOWED":
-        return "allowed it but logged it (profile is in complain mode — it would have been blocked if enforcing)", True
+        return "and AppArmor **let it happen but logged it** — that rule set is in watch-only mode (it would have been stopped if enforcing)", True
     if result in ("STATUS", "HINT"):
         return None, True
-    return "recorded it", True
+    return "and AppArmor recorded it", True
 
 
 ERRNO = {-1: "EPERM", -2: "ENOENT", -13: "EACCES", -11: "EAGAIN",
@@ -282,8 +291,8 @@ def explain_seccomp(line):
     subj = f.get("subj", "")
     mode = " (complain/log only)" if "complaining" in subj else ""
     prof = f" under `{subj.strip('=').split(' ')[0]}`" if subj and "unconfined" not in subj else ""
-    return (f"**{comm}**{prof} was **killed by the seccomp syscall filter** — "
-            f"it called `{name}` which its sandbox doesn't allow.{mode}"
+    return (f"**{comm}**{prof} was **killed outright** — its seccomp sandbox "
+            f"forbids the `{name}` system call.{mode}"
             + (f" ({signame})" if signame else ""))
 
 
@@ -299,24 +308,259 @@ def explain_selinux(line):
     tclass = f.get("tclass", "")
     sctx = f.get("scontext", "").split(":")[2] if ":" in f.get("scontext", "") else f.get("scontext", "")
     tctx = f.get("tcontext", "").split(":")[2] if ":" in f.get("tcontext", "") else f.get("tcontext", "")
-    out = "blocked it" if denied else "allowed it (permissive mode — would be blocked if enforcing)"
-    s = f"**{comm}** tried to {perms or 'access'}"
+    out = "but SELinux **stopped it**" if denied else "and SELinux let it (permissive mode — would have been stopped if enforcing)"
+    s = f"**{comm}** wanted to {perms or 'access'}"
     s += f" `{name}`" if name else ""
     s += f" (a {tclass})" if tclass else ""
-    s += f" — SELinux **{out}**."
+    s += f" — {out}."
     if sctx or tctx:
         s += f" (domain `{sctx}` → type `{tctx}`)"
     return s
 
 
+
+# ------------------------------------------------------------------ generic
+# Ordered (regex, handler) rules for ordinary log lines. Handler gets the
+# match object; returning None skips the line (no explanation).
+
+GENERIC_RULES = []
+
+
+def rule(pattern):
+    r = re.compile(pattern)
+    def deco(fn):
+        GENERIC_RULES.append((r, fn))
+        return fn
+    return deco
+
+
+@rule(r'segfault at \S+ ip \S+ sp \S+ error \d+ in ([^\s\[]+)')
+def _segfault(m):
+    return f"a program **crashed** (segfault) inside `{m.group(1)}` — a memory-access bug in the program or that library"
+
+
+@rule(r'(?:Out of memory|oom-kill).*[Kk]illed process \d+ \((\S+)\)')
+def _oom(m):
+    return f"the system **ran out of memory** and killed **{m.group(1)}** to stay alive"
+
+
+@rule(r'invoked oom-killer')
+def _oom2(m):
+    return "the system was **running out of memory** and started killing programs"
+
+
+@rule(r'(?:EXT4|XFS|BTRFS|fs)-?fs?[ -]?error(?: \(device (\S+)\))?|I/O error, dev (\S+)')
+def _diskerr(m):
+    dev = m.group(1) or m.group(2) or ""
+    return f"a **disk/filesystem error**{f' on `{dev}`' if dev else ''} — the disk may be failing; check `smartctl -a` and `dmesg`"
+
+
+@rule(r'(?:end_request|blk_update_request): I/O error')
+def _blkerr(m):
+    return "a **disk I/O error** — reads/writes are failing; the disk may be dying"
+
+
+@rule(r'watchdog: BUG: (soft|hard) lockup')
+def _lockup(m):
+    return f"a CPU **got stuck** ({m.group(1)} lockup) — kernel bug or hardware trouble"
+
+
+@rule(r'(?:thermal|Thermal).*(critical|throttl)')
+def _thermal(m):
+    return "the machine is **overheating** — thermal throttling or shutdown protection kicked in"
+
+
+@rule(r'NIC Link is (Up|Down)|link (is )?(up|down)|link becomes ready')
+def _link(m):
+    st = next((g for g in m.groups() if g), "up")
+    return f"a network link went **{st.lower()}**" + (" (cable/wifi connected)" if st.lower() == "up" else " (cable/wifi dropped)")
+
+
+@rule(r'usb [\d.-]+: .*?(?:error|failed|cannot|timeout)')
+def _usb(m):
+    return "a **USB device** had an error — a flaky device, cable, or port"
+
+
+@rule(r'(?:Bluetooth|bluetoothd?).*(?:failed|error|Failed)')
+def _bt(m):
+    return "a **Bluetooth** error — the adapter or a paired device had trouble"
+
+
+# ---------- systemd ----------
+
+@rule(r'Failed to start (?!.*\blogin\b)(.+?)\.?$')
+def _sysd_fail(m):
+    unit = m.group(1).rstrip('.')
+    return f"the service **{unit} failed to start** — check `journalctl -u {unit}`"
+
+
+@rule(r'Started (.+?)\.?$')
+def _sysd_start(m):
+    return f"started: {m.group(1).rstrip('.')}"
+
+
+@rule(r'(?:Stopped|Stopping) (.+?)\.?$')
+def _sysd_stop(m):
+    return f"stopped: {m.group(1).rstrip('.')}"
+
+
+@rule(r'Reached target (.+?)\.?$')
+def _sysd_target(m):
+    return f"boot stage reached: {m.group(1).rstrip('.')}"
+
+
+@rule(r'Listening on (.+?)\.?$')
+def _sysd_listen(m):
+    return f"now listening: {m.group(1).rstrip('.')}"
+
+
+@rule(r'(\S+): Main process exited, code=(\w+), status=(\S+)')
+def _sysd_exit(m):
+    unit, code, st = m.groups()
+    if code == "killed":
+        return f"the service **{unit} was killed** (signal {st.split('/')[0]})"
+    ok = st.startswith("0")
+    return (f"the service **{unit} exited** — status {st}"
+            + ("" if ok else " (a failure status)"))
+
+
+@rule(r'(\S+): Failed with result \'(\S+)\'\.?')
+def _sysd_result(m):
+    return f"the service **{m.group(1)} failed** (result: {m.group(2)})"
+
+
+@rule(r'(\S+): Scheduled restart job')
+def _sysd_restart(m):
+    return f"**{m.group(1)}** is being restarted automatically"
+
+
+@rule(r'(\S+): Start request repeated too quickly')
+def _sysd_flap(m):
+    return f"**{m.group(1)}** keeps crashing and restarting — systemd gave up on it"
+
+
+@rule(r'Process \d+ \((\S+)\) of user \d+ dumped core')
+def _coredump(m):
+    return f"**{m.group(1)}** crashed and left a memory dump (`coredumpctl` to inspect)"
+
+
+@rule(r'(?:Starting|Started) Daily (?:apt|man-db|logrotate|systemd)')
+def _chore(m):
+    return "routine system housekeeping"
+
+
+# ---------- auth ----------
+
+@rule(r'Failed password for (?:invalid user )?(\S+) from (\S+)')
+def _ssh_fail(m):
+    return f"**login failed** — someone at `{m.group(2)}` tried the password for `{m.group(1)}`"
+
+
+@rule(r'Accepted (\S+) for (\S+) from (\S+)')
+def _ssh_ok(m):
+    return f"**{m.group(2)} logged in** from `{m.group(3)}` ({m.group(1)})"
+
+
+@rule(r'Invalid user (\S+) from (\S+)')
+def _ssh_inv(m):
+    return f"**login attempt refused** — `{m.group(1)}` isn't a real user (probing from `{m.group(2)}`)"
+
+
+@rule(r'session opened for user (\S+)')
+def _sess_open(m):
+    return f"**{m.group(1)} started a session** (logged in)"
+
+
+@rule(r'session closed for user (\S+)')
+def _sess_close(m):
+    return f"**{m.group(1)}'s session ended** (logged out)"
+
+
+@rule(r'sudo: ?(\S+) ?.* COMMAND=(.*)')
+def _sudo(m):
+    return f"**{m.group(1)}** ran `{m.group(2).strip()}` **as root**"
+
+
+@rule(r'authentication failure;.*user=(\S+)')
+def _authfail(m):
+    return f"**authentication failed** for `{m.group(1)}`"
+
+
+@rule(r'possible SYN flooding on port (\d+)')
+def _syn(m):
+    return f"a possible **connection-flood** on port {m.group(1)} — lots of half-open connections"
+
+
+# ---------- generic phrase-level ----------
+
+@rule(r'No space left on device')
+def _nospace(m):
+    return "the disk is **completely full** — free up space"
+
+
+@rule(r'Permission denied',)
+def _perm(m):
+    return "**permission denied** — the program wasn't allowed to do that (file permissions or a security policy)"
+
+
+@rule(r'No such file or directory')
+def _nofile(m):
+    return "a **file it needed doesn't exist**"
+
+
+@rule(r'Connection refused')
+def _refused(m):
+    return "**connection refused** — nothing is listening on that address/port"
+
+
+@rule(r'Connection timed out|Connection timeout')
+def _timeout(m):
+    return "**connection timed out** — the other side didn't answer (network or firewall)"
+
+
+@rule(r'Connection reset by peer')
+def _reset(m):
+    return "**the other side dropped the connection**"
+
+
+@rule(r'Traceback \(most recent call last\)')
+def _tb(m):
+    return "a **Python program crashed** — the lines after this are its error report"
+
+
+@rule(r'Kernel panic|not syncing|Oops:')
+def _panic(m):
+    return "the **kernel crashed** — a serious kernel bug or hardware fault"
+
+
+def explain_generic(line):
+    for r, fn in GENERIC_RULES:
+        if r is None:
+            continue
+        m = r.search(line)
+        if m:
+            try:
+                out = fn(m)
+            except Exception:
+                out = None
+            if out:
+                # prefix with the source program when the line names one
+                src = ""
+                mm = re.match(r'(?:\w+ +\d+ [\d:]+ )?\S+ (\S+?)(?:\[\d+\])?: ', line)
+                if mm and mm.group(1) not in ("kernel:", "audit:"):
+                    src = mm.group(1).split('/')[-1].split(':')[0].split('[')[0]
+                return (f"{src}: " if src else "") + out
+    return None
+
+
 def explain(line):
-    """-> str or None for lines that aren't audit events."""
+    """-> str or None for lines that aren't explainable."""
     if "avc:" in line:
         return explain_selinux(line)
     if "SECCOMP" in line or "type=1326" in line:
         return explain_seccomp(line)
     if "apparmor" not in line:
-        return None
+        return explain_generic(line)
     f = fields(line)
     result = f.get("apparmor", "").upper()
 
@@ -324,11 +568,11 @@ def explain(line):
     if result in ("STATUS", "HINT"):
         op = f.get("operation", "")
         if op == "profile_load":
-            return f"policy: loaded profile `{f.get('name','?')}`"
+            return f"policy: the rule set `{f.get('name','?')}` was loaded"
         if op == "profile_replace":
-            return f"policy: replaced profile `{f.get('name','?')}`"
+            return f"policy: the rule set `{f.get('name','?')}` was updated"
         if op == "profile_remove":
-            return f"policy: unloaded profile `{f.get('name','?')}`"
+            return f"policy: the rule set `{f.get('name','?')}` was removed"
         return f"policy: {op or 'status'} {f.get('name','')}".rstrip()
     if result == "AUDIT" and f.get("operation") == "capable":
         pass  # falls through to normal handling
@@ -342,7 +586,7 @@ def explain(line):
     err = f.get("error")
     info = f.get("info")
     who_s = who(f)
-    s = f"{who_s} tried to {act} — AppArmor **{out}**."
+    s = f"{who_s} wanted to {act} — {out}."
     if info:
         s += f" ({info})"
     if err and result == "DENIED":
@@ -365,10 +609,11 @@ def summarize(explained, fsets, kinds):
         if t:
             c_target[t] += 1
     parts = []
-    parts.append(f"{len(explained)} audit event(s): "
+    parts.append(f"{len(explained)} explained line(s): "
                  + ", ".join(f"{v} {k}" for k, v in c_kind.most_common())
                  + (" — " + ", ".join(f"{v} {k}" for k, v in c_result.most_common())
                     if c_result else ""))
+    c_prog.pop("?", None)
     if c_prog:
         top = ", ".join(f"{p} ({n}x)" for p, n in c_prog.most_common(5))
         parts.append(f"programs involved: {top}")
@@ -376,16 +621,15 @@ def summarize(explained, fsets, kinds):
         top = ", ".join(t for t, _ in c_target.most_common(5))
         parts.append(f"most-touched targets: {top}")
     if c_result.get("DENIED"):
-        parts.append("tip: DENIED lines are real blocks — if the program is "
-                     "broken, `aa-logprof` or `aa-genprof` can update its profile.")
+        parts.append("tip: 'stopped it' lines are real blocks — if a program "
+                     "is broken because of one, `aa-logprof` or `aa-genprof` "
+                     "can loosen its rule set.")
     return parts
 
 
-AUDIT_MARKERS = ("apparmor", "avc:", "SECCOMP", "type=1326")
-
-
 def audit_line(l):
-    return any(m in l for m in AUDIT_MARKERS)
+    # universal mode: every line is a candidate; explain() decides
+    return True
 
 
 def grep_lines(stream):
@@ -416,7 +660,7 @@ def sh_lines(cmd):
 
 
 def auto_sources():
-    srcs = [("journalctl -k -b", ["journalctl", "-k", "-b", "-n", "500", "--no-pager", "-o", "short"]),
+    srcs = [("journalctl -b", ["journalctl", "-b", "-n", "500", "--no-pager", "-o", "short"]),
             ("dmesg", ["dmesg"]),
             ("audit.log", None)]
     for name, cmd in srcs:
@@ -454,7 +698,7 @@ def main(argv):
         elif a == "--no-source":
             show_source = False
         elif a == "--journal":
-            lines = [l for l in sh_lines(["journalctl", "-k", "-b", "-n", "500", "--no-pager", "-o", "short"]) if audit_line(l)]
+            lines = [l for l in sh_lines(["journalctl", "-b", "-n", "500", "--no-pager", "-o", "short"]) if audit_line(l)]
             src_label, raw = "journalctl -k -b", lines
         elif a == "--dmesg":
             raw = [l for l in sh_lines(["dmesg"]) if audit_line(l)]
@@ -482,26 +726,34 @@ def main(argv):
     if src_label and not only_summary:
         print(f"# source: {src_label}\n")
     explained, fsets, kinds = [], [], []
+    skipped = 0
     for line in raw:
         e = explain(line)
         if not e:
+            if not only_summary and show_source:
+                print(f"\x1b[2m{line.strip()}\x1b[0m")
+            skipped += 1
             continue
         explained.append(e)
         fsets.append(fields(line))
         kinds.append("AppArmor" if "apparmor" in line
-                     else "SELinux" if "avc:" in line else "seccomp")
+                     else "SELinux" if "avc:" in line
+                     else "seccomp" if "SECCOMP" in line or "type=1326" in line
+                     else "log line")
         if not only_summary:
             if show_source:
                 print(f"\x1b[2m{line.strip()}\x1b[0m")
             print(f"  → {e}", flush=True)
 
-    if not explained:
-        print("No AppArmor/SELinux/seccomp audit messages found in the input.", file=sys.stderr)
+    if not explained and not skipped:
+        print("No log lines found in the input.", file=sys.stderr)
         return 1
-    if want_summary:
+    if want_summary and (explained or skipped):
         print()
         for p in summarize(explained, fsets, kinds):
             print(p if p.startswith("tip") else ("## " + p))
+        if skipped:
+            print(f"({skipped} other line(s) not recognized — shown raw)")
     return 0
 
 
