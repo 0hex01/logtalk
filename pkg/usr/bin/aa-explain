@@ -858,7 +858,7 @@ def is_routine(e):
     return "logged a message" in e or "what it logged:" in e or "nothing unusual" in e
 
 
-def summarize(explained, fsets, kinds):
+def summarize(explained, fsets, kinds, skipped=0):
     c_result = Counter()
     c_kind = Counter(kinds)
     c_prog = Counter()
@@ -951,6 +951,8 @@ def summarize(explained, fsets, kinds):
     if routine:
         top = ", ".join(f"{p} ({n})" for p, n in routine.most_common(8))
         parts.append(f"routine chatter from: {top}")
+    if skipped:
+        parts.append(f"({skipped} line(s) ignored — unrecognized or my own output pasted back)")
     parts.append(f"{len(explained)} explained line(s): "
                  + ", ".join(f"{v} {k}" for k, v in c_kind.most_common())
                  + (" — " + ", ".join(f"{v} {k}" for k, v in c_result.most_common())
@@ -1082,12 +1084,10 @@ def main(argv):
         line = esc.sub('', line).rstrip('\r\n')
         if not line.strip():
             continue
-        if re.match(r'^\s*(##|->|→|tip:|# source:)', line):
-            e = "**aa-explain**: that's my own summary/translation output — pasting my output back in is just noise"
-        else:
-            e = explain(line) or explain_fallback(line)
-            if not explain(line):
-                skipped += 1
+        if re.match(r'^\s*(##|->|→|\||tip:|# source:)', line):
+            skipped += 1
+            continue
+        e = explain(line) or explain_fallback(line)
         explained.append(e)
         fsets.append(fields(line))
         kinds.append("AppArmor" if "apparmor" in line
@@ -1113,7 +1113,7 @@ def main(argv):
         return 1
     if want_summary and (explained or skipped):
         print()
-        for p in summarize(explained, fsets, kinds):
+        for p in summarize(explained, fsets, kinds, skipped):
             print(p if p.startswith("tip") else ("## " + p))
 
     return 0
