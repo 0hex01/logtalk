@@ -273,6 +273,48 @@ def outcome(f):
     return "and AppArmor recorded it", True
 
 
+# what common targets/programs actually are, for the layman
+TARGET_GLOSS = [
+    ("/etc/shadow", "the file holding everyone's password hashes — very sensitive"),
+    ("/etc/passwd", "the list of user accounts on this system"),
+    ("*/.ssh/id_rsa*", "an SSH private key — basically a master password for remote logins"),
+    ("*/.ssh/*", "an SSH credential/config file — sensitive"),
+    ("/var/log/syslog", "the main system log"),
+    ("/var/log/auth.log", "the log of who logged in and when"),
+    ("/etc/sudoers*", "the file that controls who may use admin powers"),
+    ("/run/user/*/bus", "the user's message-bus socket — how programs talk to each other (D-Bus)"),
+    ("/etc/cups/*", "printer-service settings"),
+    ("/dev/sd*", "a physical disk device"),
+    ("/proc/*", "a live view into the kernel's internals"),
+    ("/sys/*", "a live view into hardware/kernel settings"),
+    ("/tmp/*", "temporary scratch space"),
+    ("/boot/*", "files needed to start the machine"),
+    ("*/shadow", "a password file — sensitive"),
+]
+PROGRAM_GLOSS = {
+    "firefox": "the web browser", "man": "the manual-page reader",
+    "ping": "the network tester", "tcpdump": "the packet sniffer",
+    "discord": "the chat app", "evince": "the document viewer",
+    "whoopsie": "the crash/error reporter", "cupsd": "the print service",
+    "rsyslogd": "the log-writing service", "sshd": "the SSH login server",
+    "sudo": "the run-as-admin tool", "systemd": "the service manager",
+    "sh": "a shell", "bash": "a shell", "python3": "a Python program",
+    "apparmor_parser": "the tool that loads AppArmor rules",
+    "docker-default": "a container", "snapd": "the snap package service",
+    "node": "a Node.js program", "postgresql": "the database server",
+    "nginx": "the web server", "httpd": "the web server",
+    "cloudflared": "the Cloudflare tunnel client",
+}
+
+
+def gloss_target(name):
+    import fnmatch
+    for pat, g in TARGET_GLOSS:
+        if fnmatch.fnmatch(name, pat):
+            return g
+    return None
+
+
 ERRNO = {-1: "EPERM", -2: "ENOENT", -13: "EACCES", -11: "EAGAIN",
          -12: "ENOMEM", -22: "EINVAL", -30: "EROFS", -95: "EOPNOTSUPP"}
 
@@ -847,7 +889,13 @@ def explain(line):
     info = f.get("info")
     prog = f.get("comm") or f.get("name") or "a program"
     prof = f.get("profile") or f.get("label") or ""
-    s = f"The program **{prog}** tried to {act} — {out}."
+    pg = PROGRAM_GLOSS.get(prog)
+    tgt = f.get("name") or ""
+    tg = gloss_target(tgt) if tgt else None
+    s = f"The program **{prog}**" + (f" ({pg})" if pg else "")
+    s += f" tried to {act} — {out}."
+    if tg:
+        s += f" `{tgt}` is {tg}."
     if prof and prof != "unconfined":
         if result == "DENIED":
             s += (f" {prog} is confined by the rule set `{prof}` — a list of things "
@@ -1066,8 +1114,13 @@ def main(argv):
         elif a == "--paste":
             src_label = "paste"
             if sys.stdin.isatty():
-                print("paste log lines below — Ctrl+D when done:\n", file=sys.stderr)
-                raw = list(sys.stdin)   # collect the whole paste, then translate
+                print("paste log lines below — press Enter on an empty line when done:\n",
+                      file=sys.stderr)
+                raw = []
+                for ln in sys.stdin:    # stop at first blank line (or Ctrl+D/Ctrl+C)
+                    if not ln.strip():
+                        break
+                    raw.append(ln)
             else:
                 raw = sys.stdin
         elif a == "--journal":
