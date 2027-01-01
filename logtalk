@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""aa-explain — translate log lines into plain English.
+"""logtalk — translate log lines into plain English.
 
 Understands AppArmor, SELinux, and seccomp audit lines, plus common
 kernel/systemd/auth/crash/network log patterns. Lines it doesn't
 recognize are passed through unchanged.
 
 Usage:
-    aa-explain [FILE ...]     explain log lines in files (or stdin)
-    aa-explain --journal      explain lines from this boot's journal
-    aa-explain --dmesg        explain lines from dmesg (kernel ring buffer)
-    aa-explain --audit        explain lines from /var/log/audit/audit.log
-    aa-explain                auto-detect: journal, then dmesg, then audit.log
+    logtalk [FILE ...]     explain log lines in files (or stdin)
+    logtalk --journal      explain lines from this boot's journal
+    logtalk --dmesg        explain lines from dmesg (kernel ring buffer)
+    logtalk --audit        explain lines from /var/log/audit/audit.log
+    logtalk                auto-detect: journal, then dmesg, then audit.log
 
 Piping works too:
-    dmesg | aa-explain
-    grep DENIED /var/log/audit/audit.log | aa-explain
+    dmesg | logtalk
+    grep DENIED /var/log/audit/audit.log | logtalk
 
 Options:
     --raw         only the translations, no summary
@@ -25,7 +25,7 @@ Options:
     --ai          let a local AI rewrite every line into plain English
                   (slower; rule translations stay as backup)
                   backends: local Ollama (auto-detected) or set
-                  AA_EXPLAIN_AI_URL / AA_EXPLAIN_AI_KEY / AA_EXPLAIN_AI_MODEL
+                  LOGTALK_AI_URL / LOGTALK_AI_KEY / LOGTALK_AI_MODEL
                   for any OpenAI-compatible API
     -h, --help    this text
 """
@@ -1168,7 +1168,7 @@ GLOSSES = [(re.compile(k, re.IGNORECASE), g) for k, g in GLOSSES]
 
 
 
-_AI_PROMPT = """You are aa-explain, a log translator for complete beginners.
+_AI_PROMPT = """You are logtalk, a log translator for complete beginners.
 The user will paste numbered log lines and ask you to explain them.
 For each line, write one plain-English paragraph: name the real program or
 command that acted, say what it tried to do, what actually happened, and what
@@ -1182,9 +1182,12 @@ _ai_cache = {}
 
 def ai_backend():
     """Return (chat_completions_url, api_key, model) or None."""
-    url = os.environ.get("AA_EXPLAIN_AI_URL", "").rstrip("/")
-    key = os.environ.get("AA_EXPLAIN_AI_KEY", "")
-    model = os.environ.get("AA_EXPLAIN_AI_MODEL", "")
+    url = (os.environ.get("LOGTALK_AI_URL") or
+           os.environ.get("AA_EXPLAIN_AI_URL", "")).rstrip("/")
+    key = (os.environ.get("LOGTALK_AI_KEY") or
+           os.environ.get("AA_EXPLAIN_AI_KEY", ""))
+    model = (os.environ.get("LOGTALK_AI_MODEL") or
+             os.environ.get("AA_EXPLAIN_AI_MODEL", ""))
     if url:                                  # explicit OpenAI-compatible API
         if not url.endswith("/chat/completions"):
             url += "/v1/chat/completions" if not url.endswith("/v1") else "/chat/completions"
@@ -1497,7 +1500,7 @@ def collect(files):
                 with open(path, errors="replace") as fh:
                     yield from grep_lines(fh)
             except OSError as e:
-                print(f"aa-explain: cannot read {path}: {e}", file=sys.stderr)
+                print(f"logtalk: cannot read {path}: {e}", file=sys.stderr)
 
 
 def sh_lines(cmd):
@@ -1572,7 +1575,7 @@ def main(argv):
         elif a == "--audit":
             files.append("/var/log/audit/audit.log")
         elif a.startswith("--"):
-            print(f"aa-explain: unknown option {a} (see --help)", file=sys.stderr)
+            print(f"logtalk: unknown option {a} (see --help)", file=sys.stderr)
             return 2
         else:
             files.append(a)
@@ -1585,7 +1588,7 @@ def main(argv):
         if not raw:
             print("No AppArmor/SELinux/seccomp audit messages found in journalctl/dmesg/audit.log.",
                   file=sys.stderr)
-            print("Usage: aa-explain FILE | aa-explain --journal | <cmd> | aa-explain",
+            print("Usage: logtalk FILE | logtalk --journal | <cmd> | logtalk",
                   file=sys.stderr)
             return 1
     elif src_label is None:
@@ -1640,8 +1643,8 @@ def main(argv):
                             explained[idxs[k]] = v
                             got += 1
             else:
-                print("aa-explain: --ai but no AI backend found "
-                      "(install Ollama, or set AA_EXPLAIN_AI_URL/KEY/MODEL)",
+                print("logtalk: --ai but no AI backend found "
+                      "(install Ollama, or set LOGTALK_AI_URL/KEY/MODEL)",
                       file=sys.stderr)
 
     if not only_summary:

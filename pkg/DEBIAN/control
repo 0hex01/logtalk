@@ -1,4 +1,4 @@
-Package: aa-explain
+Package: logtalk
 Version: 2.0
 Section: admin
 Priority: optional
@@ -9,4 +9,6 @@ Description: translate log lines into plain English
  Reads log lines from files, stdin, journalctl,
  dmesg, or /var/log/audit/audit.log and explains each one in
  layman's terms — what program tried what, and whether AppArmor
- blocked it, plus a grouped summary.
+ blocked it, plus a grouped summary. Optionally uses a local
+ or remote LLM (--ai) for the translations. Installs an
+ aa-explain symlink for backwards compatibility.

@@ -1,23 +1,23 @@
 
 ![banner](.github/banner.svg)
 
-# aa-explain
+# logtalk
 
 Translates log lines into plain English — what happened, in terms a human understands. AppArmor / SELinux / seccomp audit denials, plus common kernel, systemd, ssh/auth, crash, disk, and network log patterns. Lines it doesn't recognize pass through as raw.
 
 ## Usage
 
 ```bash
-aa-explain                      # auto: journalctl -b → dmesg → audit.log
-aa-explain --journal            # this boot's journal (last 500 lines)
-aa-explain --paste              # paste log text, translates each line live, Ctrl+D to finish
-aa-explain --dmesg              # dmesg only
-aa-explain --audit              # /var/log/audit/audit.log
-aa-explain /path/to/some.log    # any file
-dmesg | aa-explain              # pipe anything
-aa-explain --raw                # translations only, no summary
-aa-explain --no-source           # hide the raw line above each translation
-aa-explain --summary            # summary only
+logtalk                      # auto: journalctl -b → dmesg → audit.log
+logtalk --journal            # this boot's journal (last 500 lines)
+logtalk --paste              # paste log text, translates each line live, Ctrl+D to finish
+logtalk --dmesg              # dmesg only
+logtalk --audit              # /var/log/audit/audit.log
+logtalk /path/to/some.log    # any file
+dmesg | logtalk              # pipe anything
+logtalk --raw                # translations only, no summary
+logtalk --no-source           # hide the raw line above each translation
+logtalk --summary            # summary only
 ```
 
 ## Example

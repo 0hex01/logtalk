@@ -1,5 +1,5 @@
 #!/bin/bash
-# aa-explain live demo — load a throwaway AppArmor profile, trigger real
+# logtalk live demo — load a throwaway AppArmor profile, trigger real
 # denials, and explain them. Needs root (profile load + kernel log read).
 # Usage: sudo ./demo.sh
 set -u
@@ -10,8 +10,8 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 PROFILE=/tmp/aa_demo.profile
-AA_EXPLAIN="$(dirname "$0")/aa-explain"
-command -v aa-explain >/dev/null && AA_EXPLAIN=aa-explain
+AA_EXPLAIN="$(dirname "$0")/logtalk"
+command -v logtalk >/dev/null && AA_EXPLAIN=logtalk
 
 # A profile that lets cat/bash start and touch ordinary files
 # (abstractions/base) but denies anything outside it — like /etc/shadow.
