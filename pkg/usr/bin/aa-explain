@@ -598,6 +598,31 @@ def _dig_time(m):
     return f"the DNS lookup took {m.group(1)} milliseconds"
 
 
+@rule(r'9lab\s+(scan|report|full)\s*[—:-]\s*(\S+)\s*\((\w+),\s*(\d+)\s*lines?\)', re.IGNORECASE)
+def _9lab_scan(m):
+    return (f"**9lab** (your security scanner) inspected `{m.group(2)}` — "
+            f"a {m.group(3)} script, {m.group(4)} lines long")
+
+
+@rule(r'[Nn]o exact match among ([\d,]+) bundled ESET sample hashes')
+def _9lab_eset(m):
+    return (f"it compared the file's fingerprint against {m.group(1)} known-malware "
+            f"signatures from **ESET** (an antivirus company's sample database) and "
+            f"found **no exact match** — but note a changed file gets a different "
+            f"fingerprint, so this alone doesn't prove it's safe")
+
+
+@rule(r'[Mm]odified files can have different hashes')
+def _hash_note(m):
+    return ("a caveat: if the file was changed even slightly, its fingerprint "
+            "changes — so 'no match' doesn't prove it's safe")
+
+
+@rule(r'\b(\d+)\s+(?:finding|findings)')
+def _findings(m):
+    return f"it reported **{m.group(1)} finding(s)** — things worth reviewing"
+
+
 @rule(r';; SERVER: ([^ (]+)', re.IGNORECASE)
 def _dig_server(m):
     host, _, port = m.group(1).partition('#')
@@ -920,6 +945,8 @@ def explain_fallback(line):
         m = re.search(r'([\w.@-]+)\[\d+\]:', line)      # prog[pid]: anywhere
     if not m:
         m = re.match(r'\s*([\w.@-]+):', line)           # prog: at line start
+    if not m:
+        m = re.match(r'\s*([A-Za-z0-9][\w.@-]{2,})\s+[—:\-]', line)  # "9lab — msg"
     who = m.group(1) if m else ("kernel" if re.match(r'^\[\s*\d', line) else "a program")
     pm = m or SYSLOG_PREFIX.search(line)
     msg = (line[pm.end():].strip() if pm else line.strip()) or "(empty message)"
