@@ -15,6 +15,7 @@ Piping works too:
 Options:
     --raw         only the translations, no summary
     --summary     only the summary
+    --no-source   don't print the raw log line before each translation
     -h, --help    this text
 """
 
@@ -434,6 +435,7 @@ def auto_sources():
 
 def main(argv):
     files, want_summary, only_summary, src_label = [], True, False, None
+    show_source = True
     args = argv[1:]
     i = 0
     while i < len(args):
@@ -448,6 +450,8 @@ def main(argv):
             want_summary = False
         elif a == "--summary":
             only_summary = True
+        elif a == "--no-source":
+            show_source = False
         elif a == "--journal":
             lines = [l for l in sh_lines(["journalctl", "-k", "-b", "--no-pager", "-o", "short"]) if audit_line(l)]
             src_label, raw = "journalctl -k -b", lines
@@ -474,7 +478,7 @@ def main(argv):
     elif src_label is None:
         raw = list(collect(files))
 
-    explained, fsets, kinds = [], [], []
+    explained, fsets, kinds, rawlines = [], [], [], []
     for line in raw:
         e = explain(line)
         if e:
@@ -482,6 +486,7 @@ def main(argv):
             fsets.append(fields(line))
             kinds.append("AppArmor" if "apparmor" in line
                          else "SELinux" if "avc:" in line else "seccomp")
+            rawlines.append(line.strip())
 
     if not explained:
         print("No AppArmor/SELinux/seccomp audit messages found in the input.", file=sys.stderr)
@@ -490,8 +495,10 @@ def main(argv):
     if src_label and not only_summary:
         print(f"# source: {src_label}\n")
     if not only_summary:
-        for e in explained:
-            print(e)
+        for raw_line, e in zip(rawlines, explained):
+            if show_source:
+                print(f"\x1b[2m{raw_line}\x1b[0m")
+            print(f"  → {e}")
     if want_summary:
         print()
         for p in summarize(explained, fsets, kinds):
