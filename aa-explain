@@ -24,7 +24,7 @@ import subprocess
 import sys
 from collections import Counter
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 FIELD_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
@@ -106,7 +106,7 @@ def mask_words(mask):
 
 def who(f):
     prog = f.get("comm") or f.get("name") or "a program"
-    prof = f.get("profile")
+    prof = f.get("profile") or f.get("label")
     label = f"**{prog}**"
     if prof and prof != "unconfined":
         label += f" (running under the `{prof}` profile)"
@@ -135,9 +135,14 @@ def action(f):
     if op in ("unlink",):
         return f"delete `{name}`"
     if op == "link":
-        return f"hard-link `{name}` to `{f.get('name2','')}`"
+        tgt = f.get('name2') or f.get('target') or "a new name"
+        return f"hard-link `{tgt}` as `{name}`"
     if op == "rename" or op.startswith("rename_"):
-        return f"rename `{name}` to `{f.get('name2','')}`"
+        other = f.get('name2') or f.get('target')
+        if op == "rename_dest":
+            s = f"rename something to `{name}`"
+            return s + f" (overwriting `{other}`)" if other else s
+        return f"rename `{name}` to `{other or 'a new name'}`"
     if op == "mknod":
         return f"create the device/special file `{name}`"
     if op == "file_mmap":
@@ -163,9 +168,12 @@ def action(f):
         fam = f.get("family", "")
         proto = f.get("protocol", "")
         sock = f.get("sock_type", "")
-        if fam == "unix":
+        # unix-socket records often omit family= and just carry a path
+        if fam == "unix" or name.startswith(("/", "@")):
             net = f"the unix socket `{name}`" if name else "a unix socket"
         else:
+            proto = {"6": "tcp", "17": "udp", "1": "icmp",
+                     "58": "icmpv6"}.get(proto, proto)
             kind = {"tcp": "TCP", "udp": "UDP", "raw": "raw"}.get(
                 proto, sock or proto or fam or "network")
             net = f"a {kind} socket ({fam} family)" if fam else f"a {kind} socket"
@@ -176,13 +184,16 @@ def action(f):
         peer_s = f" to `{peer}`" if op == "connect" and peer else ""
         return f"{verb} {net}{peer_s}"
     if op.startswith("dbus"):
+        member = f.get("member", "")
         what = {"dbus_send": "send a D-Bus message",
+                "dbus_method_call": f"call the D-Bus method `{member}`" if member else "call a D-Bus method",
                 "dbus_receive": "receive D-Bus messages",
                 "dbus_bind": "own a D-Bus name",
+                "dbus_acquire": f"own the D-Bus name `{name}`" if name else "own a D-Bus name",
                 "dbus_eavesdrop": "eavesdrop on D-Bus"}.get(op, "use D-Bus")
         bus = f.get("bus", "")
-        nm = f.get("name") or f.get("interface") or ""
-        tgt = peer or ""
+        nm = f.get("path") or f.get("interface") or (f.get("name") if op != "dbus_method_call" else "")
+        tgt = peer or f.get("label") or ""
         s = what + (f" on the {bus} bus" if bus else "")
         s += f" (`{nm}`)" if nm else ""
         s += f" with `{tgt}`" if tgt else ""
@@ -268,7 +279,8 @@ def explain_seccomp(line):
     signame = {"31": "SIGSYS", "9": "SIGKILL"}.get(sig, f"signal {sig}" if sig else "")
     subj = f.get("subj", "")
     mode = " (complain/log only)" if "complaining" in subj else ""
-    return (f"**{comm}** was **killed by the seccomp syscall filter** — "
+    prof = f" under `{subj.strip('=').split(' ')[0]}`" if subj and "unconfined" not in subj else ""
+    return (f"**{comm}**{prof} was **killed by the seccomp syscall filter** — "
             f"it called `{name}` which its sandbox doesn't allow.{mode}"
             + (f" ({signame})" if signame else ""))
 
