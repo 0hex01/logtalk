@@ -20,6 +20,7 @@ Options:
     --raw         only the translations, no summary
     --summary     only the summary
     --no-source   don't print the raw log line before each translation
+    --color       force colored output even when piping (use with `less -R`)
     -h, --help    this text
 """
 
@@ -700,7 +701,7 @@ def auto_sources():
 
 def main(argv):
     files, want_summary, only_summary, src_label = [], True, False, None
-    show_source = True
+    show_source, force_color = True, False
     args = argv[1:]
     i = 0
     while i < len(args):
@@ -717,6 +718,8 @@ def main(argv):
             only_summary = True
         elif a == "--no-source":
             show_source = False
+        elif a == "--color":
+            force_color = True
         elif a == "--journal":
             lines = [l for l in sh_lines(["journalctl", "-b", "-n", "500", "--no-pager", "-o", "short"]) if audit_line(l)]
             src_label, raw = "journalctl -k -b", lines
@@ -764,7 +767,7 @@ def main(argv):
             if show_source:
                 print(line.strip())
             arrow = "  → "
-            if sys.stdout.isatty():
+            if sys.stdout.isatty() or force_color:
                 e = re.sub(r"\*\*(.+?)\*\*",
                            lambda m: "\x1b[1;33m" + m.group(1) + "\x1b[0;33m", e)
                 print(f"\x1b[33m{arrow}{e}\x1b[0m", flush=True)
