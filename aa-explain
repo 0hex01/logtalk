@@ -429,8 +429,9 @@ def _glib_warn(m):
 def _container(m):
     action = {"create": "created", "init": "initialized", "start": "started",
               "die": "exited", "stop": "stopped", "kill": "killed",
-              "remove": "removed", "exec": "ran a command inside"}.get(m.group(1), m.group(1))
-    return f"container **{m.group(2).rstrip(',')}** {action}"
+              "remove": "removed", "exec": "ran a command inside",
+              "exec_died": "finished a command running inside it"}.get(m.group(1), m.group(1))
+    return f"container **{m.group(2).rstrip(',)')}** {action}"
 
 
 @rule(r'Started (.+?)\.?$')
@@ -639,6 +640,10 @@ GLOSSES = [
     (r'\bdns\b|\bresolve\w*\b|\blookup\b', "it's looking up a network name/address"),
     (r'\bcert\w*\b|\btls\b|\bssl\b', "it's handling encryption certificates"),
     (r'\bcach\w+\b', "it's using stored (cached) data"),
+    (r'lost connection|disconnected|\bconn.*(drop|lost|closed)', "it lost its network connection"),
+    (r'underrun|increasing latency', "the audio buffer ran dry — it's adding delay to compensate (sound may have stuttered)"),
+    (r'blob data|\[\d+B blob', "it printed binary/garbage data — usually a terminal escape leak, harmless"),
+    (r'\d+\.\d+\s*(?:MiB|KiB|GiB)|\bpackages?\b.*\binstall', "it's installing or reporting software packages"),
     (r'\b INF \b|\binfo\b', "a normal informational note"),
     (r'\bdebug\b|\bDBG\b', "a debug detail for developers — safe to ignore"),
 ]
