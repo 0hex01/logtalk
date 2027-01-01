@@ -425,6 +425,27 @@ def _glib_warn(m):
     return "an internal warning from the program's toolkit (GLib) — usually harmless"
 
 
+@rule(r'\d+\.\s+ensure that (.+)', re.IGNORECASE)
+def _ensure_step(m):
+    step = re.sub(r'(\s+\w+=\S+)+\s*$', '', m.group(1)).rstrip('.')
+    return "it's giving you a fix-it step: make sure that " + step
+
+
+@rule(r'\bensure that\b', re.IGNORECASE)
+def _ensure(m):
+    return "it's telling you to make sure a condition is true — a troubleshooting step from the program"
+
+
+@rule(r'\d+\.\s+[A-Z][a-z]+ .+')
+def _numbered_step(m):
+    return "it's giving you a numbered troubleshooting step — see the message"
+
+
+@rule(r'\bservice records\b|\bSRV record', re.IGNORECASE)
+def _srv(m):
+    return "it's checking DNS service records — the names that tell programs where a service lives"
+
+
 @rule(r'container (\w+) \S+.*\bname=(\S+)')
 def _container(m):
     action = {"create": "created", "init": "initialized", "start": "started",
