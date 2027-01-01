@@ -10,6 +10,7 @@ Translates log lines into plain English — what happened, in terms a human unde
 ```bash
 aa-explain                      # auto: journalctl -b → dmesg → audit.log
 aa-explain --journal            # this boot's journal (last 500 lines)
+aa-explain --paste              # paste log text, translates each line live, Ctrl+D to finish
 aa-explain --dmesg              # dmesg only
 aa-explain --audit              # /var/log/audit/audit.log
 aa-explain /path/to/some.log    # any file

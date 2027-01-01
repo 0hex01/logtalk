@@ -21,6 +21,7 @@ Options:
     --summary     only the summary
     --no-source   don't print the raw log line before each translation
     --color       force colored output even when piping (use with `less -R`)
+    --paste       paste mode: type/paste log lines, Ctrl+D to finish
     -h, --help    this text
 """
 
@@ -839,6 +840,9 @@ def main(argv):
             show_source = False
         elif a == "--color":
             force_color = True
+        elif a == "--paste":
+            src_label = "paste"
+            raw = sys.stdin
         elif a == "--journal":
             lines = [l for l in sh_lines(["journalctl", "-b", "-n", "500", "--no-pager", "-o", "short"]) if audit_line(l)]
             src_label, raw = "journalctl -k -b", lines
@@ -856,6 +860,9 @@ def main(argv):
 
     if src_label is None and not files and sys.stdin.isatty():
         src_label, raw = auto_sources()
+
+    if src_label == "paste" and sys.stdin.isatty():
+        print("paste log lines below — Ctrl+D when done:\n", file=sys.stderr)
         if not raw:
             print("No AppArmor/SELinux/seccomp audit messages found in journalctl/dmesg/audit.log.",
                   file=sys.stderr)
