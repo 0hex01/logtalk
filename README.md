@@ -33,7 +33,13 @@ Out:
 
 ## What it understands
 
-DENIED / AUDIT / ALLOWED (complain-mode) results; file operations (open, exec, mmap, mkdir, unlink, rename, link, locks, mknod), mounts, capabilities (with plain-English descriptions of each CAP_*), unix/network sockets, D-Bus, ptrace, signals, and profile load/replace/remove policy events. Finishes with a grouped summary: result counts, programs involved, most-touched targets, and a tip about `aa-logprof`.
+**AppArmor:** DENIED / AUDIT / ALLOWED (complain-mode) results; file operations (open, exec, mmap, mkdir, unlink, rename, link, locks, mknod, xattrs, chown/chmod, rlimits), mounts, block devices, capabilities (plain-English descriptions of each CAP_*), unix/network sockets, fd passing, POSIX mqueues, D-Bus, ptrace, signals, user namespaces, io_uring, and profile load/replace/remove policy events. The `info=` reason on exec failures is shown, and kernel `error=` codes are named (EACCES, EPERM, ...).
+
+**SELinux:** `avc: denied` lines — what domain tried what on which type/class, and whether it was a real block or permissive-mode logging.
+
+**seccomp:** `type=1326` kills — which syscall killed the process (execve, mount, bpf, ...) with a small syscall-name table.
+
+Finishes with a grouped summary: per-LSM counts, results, programs involved, most-touched targets, and a tip about `aa-logprof`.
 
 Only `python3` is required. Reading the journal/dmesg/audit.log may need sudo depending on your system.
 
