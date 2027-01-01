@@ -5,6 +5,7 @@ Priority: optional
 Architecture: all
 Maintainer: Michael McClure <0hex01@users.noreply.github.com>
 Depends: python3
+Replaces: aa-explain
 Description: translate log lines into plain English
  Reads log lines from files, stdin, journalctl,
  dmesg, or /var/log/audit/audit.log and explains each one in
