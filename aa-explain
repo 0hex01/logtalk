@@ -1596,15 +1596,25 @@ def main(argv):
             if backend:
                 CH = 12
                 got = 0
+                if sys.stderr.isatty():
+                    print(f"asking the local AI to explain {len(cand)} line(s)"
+                          " — first batch can take a minute while the model wakes up...",
+                          file=sys.stderr)
                 for off in range(0, len(cand), CH):
                     idxs = cand[off:off + CH]
+                    if sys.stderr.isatty() and len(cand) > CH:
+                        print(f"  AI batch {off + 1}-{min(off + CH, len(cand))}"
+                              f" of {len(cand)}...", file=sys.stderr)
                     res = ai_explain_batch([raw_list[i] for i in idxs])
+                    if res.pop("__interrupted__", False):
+                        if sys.stderr.isatty():
+                            print("  AI interrupted — keeping the rule-based"
+                                  " translations for the rest.", file=sys.stderr)
+                        break
                     for k, v in res.items():
                         if v:
                             explained[idxs[k]] = v
                             got += 1
-                if got and not only_summary:
-                    pass  # noted in summary below
             else:
                 print("aa-explain: --ai but no AI backend found "
                       "(install Ollama, or set AA_EXPLAIN_AI_URL/KEY/MODEL)",
