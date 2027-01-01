@@ -1,5 +1,3 @@
-![banner](.github/banner.svg)
-
 ```text
                                    _       _       
   __ _  __ _        _____  ___ __ | | __ _(_)_ __  
@@ -16,6 +14,9 @@
       |__/                                                               
 
 ```
+
+
+![banner](.github/banner.svg)
 
 # aa-explain
 
