@@ -384,6 +384,24 @@ PROGRAM_GLOSS = {
 
 
 _prog_cache = {}
+_unit_cache = {}
+
+
+def describe_unit(unit):
+    """What a systemd unit is, via its Description field."""
+    if unit in _unit_cache:
+        return _unit_cache[unit]
+    desc = None
+    try:
+        d = subprocess.run(["systemctl", "show", unit, "-p", "Description",
+                            "--value"], capture_output=True, text=True,
+                           timeout=3).stdout.strip()
+        if d:
+            desc = d
+    except Exception:
+        pass
+    _unit_cache[unit] = desc
+    return desc
 
 
 def describe_program(prog):
@@ -761,7 +779,8 @@ def _sysd_start(m):
     if ' - ' in u:
         n, d = u.split(' - ', 1)
         return f"the service **{n}** ({d}) started"
-    return f"the service **{u}** started"
+    d = describe_unit(u) if u.endswith('.service') else None
+    return f"the service **{u}**" + (f" ({d})" if d else "") + " started"
 
 
 @rule(r'(?:Stopped|Stopping) (.+?)\.?$')
@@ -770,7 +789,8 @@ def _sysd_stop(m):
     if ' - ' in u:
         n, d = u.split(' - ', 1)
         return f"the service **{n}** ({d}) stopped"
-    return f"the service **{u}** stopped"
+    d = describe_unit(u) if u.endswith('.service') else None
+    return f"the service **{u}**" + (f" ({d})" if d else "") + " stopped"
 
 
 @rule(r'Reached target (.+?)\.?$')
@@ -1042,7 +1062,7 @@ def explain(line):
     info = f.get("info")
     prog = f.get("comm") or f.get("name") or "a program"
     prof = f.get("profile") or f.get("label") or ""
-    pg = describe_program(prog)
+    pg = describe_program(prog) if prog != "a program" else None
     tgt = f.get("name") or ""
     tg = gloss_target(tgt) if tgt else None
     pdesc = f"**{prog}**" + (f" ({pg})" if pg else "")
@@ -1184,7 +1204,10 @@ def summarize(explained, fsets, kinds, skipped=0):
                     if c_result else ""))
     c_prog.pop("?", None)
     if c_prog:
-        top = ", ".join(f"{p} ({n}x)" for p, n in c_prog.most_common(5))
+        def _pd(p):
+            d = describe_program(p)
+            return f"{p}" + (f" ({d})" if d and len(d) < 60 else "")
+        top = ", ".join(f"{_pd(p)} — {n}x" for p, n in c_prog.most_common(5))
         parts.append(f"programs involved: {top}")
     if c_target:
         top = ", ".join(t for t, _ in c_target.most_common(5))
