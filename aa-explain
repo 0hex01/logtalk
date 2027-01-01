@@ -435,6 +435,11 @@ def describe_unit(unit):
     return desc
 
 
+def svc_desc(unit):
+    d = describe_unit(unit)
+    return f" ({d})" if d else ""
+
+
 def describe_program(prog):
     """What a program is: curated gloss -> man-page one-liner -> package description."""
     if prog in _prog_cache:
@@ -502,9 +507,17 @@ def explain_seccomp(line):
     subj = f.get("subj", "")
     mode = " (complain/log only)" if "complaining" in subj else ""
     prof = f" under `{subj.strip('=').split(' ')[0]}`" if subj and "unconfined" not in subj else ""
-    return (f"**{comm}**{prof} was **killed outright** — its seccomp sandbox "
-            f"forbids the `{name}` system call.{mode}"
-            + (f" ({signame})" if signame else ""))
+    g = describe_program(comm) if comm != "a process" else None
+    pdesc = f"**{comm}**" + (f" ({g})" if g else "")
+    sc_gloss = {"execve": "launch another program", "ptrace": "inspect another program's memory",
+                "mount": "attach a filesystem", "reboot": "reboot the machine",
+                "bpf": "load kernel bytecode", "keyctl": "use the kernel keyring",
+                "init_module": "load a kernel module", "kexec_load": "boot a new kernel"}.get(name)
+    sc_txt = f"the `{name}` system call" + (f" (a request to {sc_gloss})" if sc_gloss else " (a direct request to the kernel)")
+    return (f"The seccomp sandbox **killed** the program {pdesc} outright — it made "
+            f"{sc_txt}, which its sandbox forbids. Seccomp is a filter that can "
+            f"forbid specific kernel requests, and breaking the rule means instant "
+            f"death{mode}." + (f" ({signame})" if signame else ""))
 
 
 def explain_selinux(line):
@@ -519,13 +532,19 @@ def explain_selinux(line):
     tclass = f.get("tclass", "")
     sctx = f.get("scontext", "").split(":")[2] if ":" in f.get("scontext", "") else f.get("scontext", "")
     tctx = f.get("tcontext", "").split(":")[2] if ":" in f.get("tcontext", "") else f.get("tcontext", "")
-    out = "but SELinux **stopped it**" if denied else "and SELinux let it (permissive mode — would have been stopped if enforcing)"
-    s = f"**{comm}** wanted to {perms or 'access'}"
-    s += f" `{name}`" if name else ""
-    s += f" (a {tclass})" if tclass else ""
-    s += f" — {out}."
+    pg = describe_program(comm) if comm != "a program" else None
+    pdesc = f"**{comm}**" + (f" ({pg})" if pg else "")
+    tgt = f" the {tclass or 'thing'} `{name}`" if name else " something"
+    if denied:
+        s = (f"The security feature **SELinux** denied the program {pdesc} "
+             f"when it tried to {perms or 'access'}{tgt}.")
+    else:
+        s = (f"The program {pdesc} tried to {perms or 'access'}{tgt} — SELinux "
+             f"only **watched and wrote it down** (permissive mode — it would have "
+             f"been stopped if enforcing).")
     if sctx or tctx:
-        s += f" (domain `{sctx}` → type `{tctx}`)"
+        s += (f" In SELinux terms it ran as domain `{sctx or '?'}` against an "
+              f"object of type `{tctx or '?'}` — its policy doesn't pair those two.")
     return s
 
 
@@ -547,12 +566,16 @@ def rule(pattern, flags=0):
 
 @rule(r'segfault at \S+ ip \S+ sp \S+ error \d+ in ([^\s\[]+)')
 def _segfault(m):
-    return f"a program **crashed** (segfault) inside `{m.group(1)}` — a memory-access bug in the program or that library"
+    return (f"A program **crashed** inside `{m.group(1)}` — a 'segmentation fault' "
+            "means it tried to touch memory that doesn't belong to it. "
+            "That's a bug in the program or that library, not your fault.")
 
 
 @rule(r'(?:Out of memory|oom-kill).*[Kk]illed process \d+ \((\S+)\)')
 def _oom(m):
-    return f"the system **ran out of memory** and killed **{m.group(1)}** to stay alive"
+    return (f"The system **ran out of memory**, so the kernel's emergency "
+            f"OOM killer sacrificed **{m.group(1)}** to keep everything else alive. "
+            "Consider closing programs or adding swap/RAM.")
 
 
 @rule(r'invoked oom-killer')
@@ -563,7 +586,9 @@ def _oom2(m):
 @rule(r'(?:EXT4|XFS|BTRFS|fs)-?fs?[ -]?error(?: \(device (\S+)\))?|I/O error, dev (\S+)')
 def _diskerr(m):
     dev = m.group(1) or m.group(2) or ""
-    return f"a **disk/filesystem error**{f' on `{dev}`' if dev else ''} — the disk may be failing; check `smartctl -a` and `dmesg`"
+    return (f"The disk reported a **filesystem error**{f' on `{dev}`' if dev else ''}. "
+            "This can mean the drive is starting to fail — back up your data "
+            "and check its health with `sudo smartctl -a`.")
 
 
 @rule(r'(?:end_request|blk_update_request): I/O error')
@@ -573,7 +598,9 @@ def _blkerr(m):
 
 @rule(r'watchdog: BUG: (soft|hard) lockup')
 def _lockup(m):
-    return f"a CPU **got stuck** ({m.group(1)} lockup) — kernel bug or hardware trouble"
+    return (f"A CPU **got stuck** ({m.group(1)} lockup) — part of the system "
+            "froze long enough for the watchdog to complain. Usually a kernel "
+            "bug or flaky hardware.")
 
 
 @rule(r'(?:thermal|Thermal).*(critical|throttl)')
@@ -584,7 +611,9 @@ def _thermal(m):
 @rule(r'NIC Link is (Up|Down)|link (is )?(up|down)|link becomes ready')
 def _link(m):
     st = next((g for g in m.groups() if g), "up")
-    return f"a network link went **{st.lower()}**" + (" (cable/wifi connected)" if st.lower() == "up" else " (cable/wifi dropped)")
+    return (f"A network connection went **{st.lower()}**" +
+            (" — the cable or wifi link connected." if st.lower() == "up"
+             else " — the cable or wifi link dropped."))
 
 
 @rule(r'usb [\d.-]+: .*?(?:error|failed|cannot|timeout)')
@@ -601,38 +630,44 @@ def _bt(m):
 
 @rule(r'Failed to start (?!.*\blogin\b)(.+?)\.?$')
 def _sysd_fail(m):
-    unit = m.group(1).rstrip('.')
-    return f"the service **{unit} failed to start** — check `journalctl -u {unit}`"
+    u = m.group(1).rstrip('.')
+    if ' - ' in u:
+        unit, d = u.split(' - ', 1)
+    else:
+        unit, d = u, describe_unit(u)
+    dd = f" ({d})" if d else ""
+    return (f"The service **{unit}**{dd} **failed to start**. "
+            f"To see why, run `sudo journalctl -u {unit}`.")
 
 
 @rule(r'conversation failed|auth could not identify password')
 def _pam_conv(m):
-    return "the password prompt failed — the password couldn't be read (usually means it was cancelled or mistyped interactively)"
+    return "The password prompt **couldn't read a password** — usually that means it was cancelled (Esc/Ctrl+C) or no one was there to type it."
 
 
 @rule(r'a password is required')
 def _pw_required(m):
-    return "asked for a password but none was given — the command didn't run"
+    return "**sudo** asked for a password but didn't get one, so the command never ran."
 
 
 @rule(r'incorrect password attempt')
 def _pw_wrong(m):
-    return "**sudo**: a wrong password was entered"
+    return "Someone typed a **wrong password** at a sudo prompt."
 
 
 @rule(r'authentication failure', re.IGNORECASE)
 def _auth_fail(m):
-    return "a login or password check **failed**"
+    return "A **login or password check failed** — credentials were rejected."
 
 
 @rule(r'(?:q )?overrun, queuing locally')
 def _pa_overrun(m):
-    return "the audio buffer fell behind — sound may have stuttered briefly"
+    return "The sound system's buffer fell behind — audio may have **stuttered** for a moment."
 
 
 @rule(r'should not be reached|GFileInfo created without')
 def _glib_warn(m):
-    return "an internal warning from the program's toolkit (GLib) — usually harmless"
+    return "The program's toolkit (GLib) complained about something unexpected internally — usually harmless noise."
 
 
 @rule(r'<<>> DiG (\S+) <<>> (\w+\s+\S+)', re.IGNORECASE)
@@ -801,7 +836,7 @@ def _container(m):
               "die": "exited", "stop": "stopped", "kill": "killed",
               "remove": "removed", "exec": "ran a command inside",
               "exec_died": "finished a command running inside it"}.get(m.group(1), m.group(1))
-    return f"container **{m.group(2).rstrip(',)')}** {action}"
+    return f"A container named **{m.group(2).rstrip(',)')}** {action} — containers are programs boxed in their own mini-environment."
 
 
 @rule(r'Started (.+?)\.?$')
@@ -809,9 +844,9 @@ def _sysd_start(m):
     u = m.group(1).rstrip('.')
     if ' - ' in u:
         n, d = u.split(' - ', 1)
-        return f"the service **{n}** ({d}) started"
+        return f"The service **{n}** ({d}) started normally."
     d = describe_unit(u) if u.endswith('.service') else None
-    return f"the service **{u}**" + (f" ({d})" if d else "") + " started"
+    return f"The service **{u}**" + (f" ({d})" if d else "") + " started normally."
 
 
 @rule(r'(?:Stopped|Stopping) (.+?)\.?$')
@@ -819,30 +854,30 @@ def _sysd_stop(m):
     u = m.group(1).rstrip('.')
     if ' - ' in u:
         n, d = u.split(' - ', 1)
-        return f"the service **{n}** ({d}) stopped"
+        return f"The service **{n}** ({d}) stopped."
     d = describe_unit(u) if u.endswith('.service') else None
-    return f"the service **{u}**" + (f" ({d})" if d else "") + " stopped"
+    return f"The service **{u}**" + (f" ({d})" if d else "") + " stopped."
 
 
 @rule(r'Reached target (.+?)\.?$')
 def _sysd_target(m):
     u = m.group(1).rstrip('.')
     n = u.split(' - ')[0]
-    return f"startup milestone reached: **{n}**"
+    return f"Boot progress: the system reached the **{n}** milestone (a checkpoint in startup)."
 
 
 @rule(r'Listening on (.+?)\.?$')
 def _sysd_listen(m):
     u = m.group(1).rstrip('.')
     n = u.split(' - ')[0]
-    return f"**{n}** is now accepting connections"
+    return f"**{n}** is now listening — other programs can connect to it."
 
 
 @rule(r'(\S+): Main process exited, code=(\w+), status=(\S+)')
 def _sysd_exit(m):
     unit, code, st = m.groups()
     if code == "killed":
-        return f"the service **{unit} was killed** (signal {st.split('/')[0]})"
+        return f"The service **{unit}** was **killed by {st.split('/')[0]}** — an outside signal ended it, not a normal exit."
     ok = st.startswith("0")
     return (f"the service **{unit} exited** — status {st}"
             + ("" if ok else " (a failure status)"))
@@ -850,22 +885,22 @@ def _sysd_exit(m):
 
 @rule(r'(\S+): Failed with result \'(\S+)\'\.?')
 def _sysd_result(m):
-    return f"the service **{m.group(1)} failed** (result: {m.group(2)})"
+    return f"The service **{m.group(1)}** **failed** (result: {m.group(2)}) — it exited with an error instead of doing its job."
 
 
 @rule(r'(\S+): Scheduled restart job')
 def _sysd_restart(m):
-    return f"**{m.group(1)}** is being restarted automatically"
+    return f"**{m.group(1)}** is being restarted automatically — the service manager is giving it another try."
 
 
 @rule(r'(\S+): Start request repeated too quickly')
 def _sysd_flap(m):
-    return f"**{m.group(1)}** keeps crashing and restarting — systemd gave up on it"
+    return f"**{m.group(1)}** keeps crashing and restarting — systemd **gave up** trying to start it. Something is genuinely broken; check `journalctl -u {m.group(1)}`."
 
 
 @rule(r'Process \d+ \((\S+)\) of user \d+ dumped core')
 def _coredump(m):
-    return f"**{m.group(1)}** crashed and left a memory dump (`coredumpctl` to inspect)"
+    return f"**{m.group(1)}** crashed and left a memory dump — a snapshot of its dying state. Inspect it with `coredumpctl`."
 
 
 @rule(r'(?:Starting|Started) Daily (?:apt|man-db|logrotate|systemd)')
@@ -877,27 +912,29 @@ def _chore(m):
 
 @rule(r'Failed password for (?:invalid user )?(\S+) from (\S+)')
 def _ssh_fail(m):
-    return f"**login failed** — someone at `{m.group(2)}` tried the password for `{m.group(1)}`"
+    return (f"An SSH **login failed** — someone at `{m.group(2)}` tried to log in "
+            f"as `{m.group(1)}` with a password and got it wrong (or guessed a name "
+            "that doesn't exist).")
 
 
 @rule(r'Accepted (\S+) for (\S+) from (\S+)')
 def _ssh_ok(m):
-    return f"**{m.group(2)} logged in** from `{m.group(3)}` ({m.group(1)})"
+    return f"Someone **logged in** as `{m.group(2)}` from `{m.group(3)}` over {m.group(1)} — the credentials checked out."
 
 
 @rule(r'Invalid user (\S+) from (\S+)')
 def _ssh_inv(m):
-    return f"**login attempt refused** — `{m.group(1)}` isn't a real user (probing from `{m.group(2)}`)"
+    return f"An SSH **login attempt was refused** — `{m.group(1)}` isn't a real account on this machine; `{m.group(2)}` is likely probing for common usernames."
 
 
 @rule(r'session opened for user (\S+)')
 def _sess_open(m):
-    return f"**{m.group(1)} started a session** (logged in)"
+    return f"**{m.group(1)} started a session** — someone or something logged in as that user."
 
 
 @rule(r'session closed for user (\S+)')
 def _sess_close(m):
-    return f"**{m.group(1)}'s session ended** (logged out)"
+    return f"**{m.group(1)}'s session ended** — they logged out or the session closed."
 
 
 @rule(r'sudo(?:\[\d+\])?:\s*([\w-]+)\s*:.*COMMAND=(.*)')
@@ -913,12 +950,12 @@ def _sudo(m):
 
 @rule(r'authentication failure;.*user=(\S+)')
 def _authfail(m):
-    return f"**authentication failed** for `{m.group(1)}`"
+    return f"**Authentication failed** for `{m.group(1)}` — a password or identity check didn't pass."
 
 
 @rule(r'possible SYN flooding on port (\d+)')
 def _syn(m):
-    return f"a possible **connection-flood** on port {m.group(1)} — lots of half-open connections"
+    return f"The kernel saw a possible **connection flood** on port {m.group(1)} — lots of half-open connections, which is what a SYN-flood attack or a hammering client looks like."
 
 
 # ---------- generic phrase-level ----------
@@ -1074,12 +1111,12 @@ def explain(line):
     if result in ("STATUS", "HINT"):
         op = f.get("operation", "")
         if op == "profile_load":
-            return f"policy: the rule set `{f.get('name','?')}` was loaded"
+            return f"AppArmor loaded the rule set `{f.get('name','?')}` into the kernel — the program is now confined by it."
         if op == "profile_replace":
-            return f"policy: the rule set `{f.get('name','?')}` was updated"
+            return f"AppArmor **replaced** the rule set `{f.get('name','?')}` with a new version — the rules changed live."
         if op == "profile_remove":
-            return f"policy: the rule set `{f.get('name','?')}` was removed"
-        return f"policy: {op or 'status'} {f.get('name','')}".rstrip()
+            return f"AppArmor **removed** the rule set `{f.get('name','?')}` — programs under it are no longer confined."
+        return f"AppArmor bookkeeping: {op or 'status'} {f.get('name','')}.".rstrip()
     if result == "AUDIT" and f.get("operation") == "capable":
         pass  # falls through to normal handling
     if not result:
