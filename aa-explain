@@ -137,7 +137,10 @@ def action(f):
                 "file_lock": "lock"}.get(op, mask)
         return f"{verb} `{name}`" if name else f"{verb} a file"
     if op == "exec" or (op == "file_mmap" and "x" in (f.get("denied_mask") or "")):
-        return f"run the program `{name}`" if name else "run a program"
+        if name:
+            g = gloss_command(name.rsplit("/", 1)[-1])
+            return (f"run the program `{name}`" + (f" ({g})" if g else ""))
+        return "run a program"
     if op in ("mkdir",):
         return f"create the folder `{name}`"
     if op in ("rmdir",):
@@ -274,6 +277,43 @@ def outcome(f):
 
 
 # what common targets/programs actually are, for the layman
+# what common commands/programs do
+COMMAND_GLOSS = {
+    "dpkg": "the Debian package installer — it installs/removes .deb packages",
+    "apt": "the package manager — it installs and updates software",
+    "apt-get": "the package manager — it installs and updates software",
+    "systemctl": "the service controller — it starts, stops, and checks background services",
+    "journalctl": "the log viewer — it reads the system's journal of messages",
+    "rm": "the delete command — it removes files",
+    "chmod": "the permission changer — it controls who can read/write/run a file",
+    "chown": "the ownership changer — it controls which user owns a file",
+    "mount": "the disk attacher — it connects a filesystem to a folder",
+    "dd": "the raw copier — it copies data block by block (dangerous if aimed wrong)",
+    "reboot": "the restart command", "shutdown": "the power-off command",
+    "visudo": "the safe editor for the file that controls who may use admin powers",
+    "docker": "the container manager", "podman": "the container manager",
+    "git": "the version-control tool", "curl": "the download/web-request tool",
+    "wget": "the download tool", "nano": "a simple text editor",
+    "vim": "a text editor", "vi": "a text editor", "nano ": "a simple text editor",
+    "aa-logprof": "the AppArmor helper — it loosens a program's rule set based on real denials",
+    "aa-genprof": "the AppArmor helper — it builds a rule set by watching a program run",
+    "smartctl": "the disk-health checker — it reports whether a drive is dying",
+    "dig": "the DNS lookup tool — it asks name servers for records",
+    "ping": "the network tester — it checks whether a machine answers",
+    "ssh": "the remote-login tool", "bash": "a shell", "sh": "a shell",
+    "true": "a do-nothing command (used to test whether admin powers work)",
+    "grep": "the text searcher", "cat": "the file printer", "ls": "the file lister",
+    "kill": "the process killer", "killall": "the process killer",
+    "useradd": "the account creator", "passwd": "the password changer",
+    "sudo": "the run-as-admin tool",
+}
+
+
+def gloss_command(cmd):
+    tok = cmd.strip().split()[0] if cmd.strip() else ""
+    return COMMAND_GLOSS.get(tok.rsplit("/", 1)[-1])
+
+
 TARGET_GLOSS = [
     ("/etc/shadow", "the file holding everyone's password hashes — very sensitive"),
     ("/etc/passwd", "the list of user accounts on this system"),
@@ -708,9 +748,15 @@ def _sess_close(m):
     return f"**{m.group(1)}'s session ended** (logged out)"
 
 
-@rule(r'sudo: ?(\S+) ?.* COMMAND=(.*)')
+@rule(r'sudo(?:\[\d+\])?:\s*([\w-]+)\s*:.*COMMAND=(.*)')
 def _sudo(m):
-    return f"**{m.group(1)}** ran `{m.group(2).strip()}` **as root**"
+    user, cmd = m.group(1), m.group(2).strip()
+    s = (f"The user **{user}** ran `{cmd}` **as root** — meaning with full "
+         f"administrator powers over the whole system.")
+    g = gloss_command(cmd)
+    if g:
+        s += f" `{cmd.split()[0].rsplit('/', 1)[-1]}` is {g}."
+    return s
 
 
 @rule(r'authentication failure;.*user=(\S+)')
