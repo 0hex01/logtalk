@@ -754,7 +754,10 @@ def main(argv):
         e = explain(line)
         if not e:
             if not only_summary and show_source:
-                print(line.strip())
+                if sys.stdout.isatty() or force_color:
+                    print(f"\x1b[90m{line.strip()}\x1b[0m")
+                else:
+                    print(line.strip())
             skipped += 1
             continue
         explained.append(e)
@@ -765,7 +768,10 @@ def main(argv):
                      else "log line")
         if not only_summary:
             if show_source:
-                print(line.strip())
+                if sys.stdout.isatty() or force_color:
+                    print(f"\x1b[90m{line.strip()}\x1b[0m")
+                else:
+                    print(line.strip())
             arrow = "  → "
             if sys.stdout.isatty() or force_color:
                 e = re.sub(r"\*\*(.+?)\*\*",
