@@ -138,8 +138,8 @@ def action(f):
         return f"{verb} `{name}`" if name else f"{verb} a file"
     if op == "exec" or (op == "file_mmap" and "x" in (f.get("denied_mask") or "")):
         if name:
-            g = gloss_command(name.rsplit("/", 1)[-1])
-            return (f"run the program `{name}`" + (f" ({g})" if g else ""))
+            g = gloss_full(name)
+            return (f"run the command `{name}`" + (f" ({g})" if g else ""))
         return "run a program"
     if op in ("mkdir",):
         return f"create the folder `{name}`"
@@ -307,6 +307,42 @@ COMMAND_GLOSS = {
     "useradd": "the account creator", "passwd": "the password changer",
     "sudo": "the run-as-admin tool",
 }
+
+
+SUBCOMMAND_GLOSS = {
+    ("apt", "upgrade"): "which upgrades all the installed system packages",
+    ("apt-get", "upgrade"): "which upgrades all the installed system packages",
+    ("apt", "install"): "which installs software packages",
+    ("apt-get", "install"): "which installs software packages",
+    ("apt", "update"): "which refreshes the list of available packages",
+    ("dpkg", "-i"): "which installs a .deb package file",
+    ("systemctl", "restart"): "which restarts a background service",
+    ("systemctl", "start"): "which starts a background service",
+    ("systemctl", "stop"): "which stops a background service",
+    ("systemctl", "status"): "which checks on a background service",
+    ("systemctl", "enable"): "which makes a service start at boot",
+    ("journalctl", "-u"): "which shows the logs of one service",
+    ("rm", "-rf"): "which force-deletes files and folders recursively — dangerous",
+    ("rm", "-r"): "which deletes files and folders recursively",
+    ("chmod", "+x"): "which makes a file runnable as a program",
+    ("aa-logprof", ""): "which loosens a program's security rule set",
+    ("apt", "remove"): "which uninstalls a package",
+    ("apt", "purge"): "which uninstalls a package and deletes its settings",
+    ("git", "clone"): "which downloads a code repository",
+    ("git", "push"): "which uploads commits to the remote repository",
+    ("git", "pull"): "which downloads changes from the remote repository",
+}
+
+
+def gloss_full(cmd):
+    toks = cmd.strip().split()
+    base = toks[0].rsplit("/", 1)[-1] if toks else ""
+    sub = toks[1] if len(toks) > 1 else ""
+    sg = SUBCOMMAND_GLOSS.get((base, sub)) or SUBCOMMAND_GLOSS.get((base, ""))
+    if sg:
+        return sg
+    g = COMMAND_GLOSS.get(base)
+    return f"which is {g}" if g else None
 
 
 def gloss_command(cmd):
@@ -751,11 +787,11 @@ def _sess_close(m):
 @rule(r'sudo(?:\[\d+\])?:\s*([\w-]+)\s*:.*COMMAND=(.*)')
 def _sudo(m):
     user, cmd = m.group(1), m.group(2).strip()
-    s = (f"The user **{user}** ran `{cmd}` **as root** — meaning with full "
-         f"administrator powers over the whole system.")
-    g = gloss_command(cmd)
+    s = (f"The user **{user}** ran the command `{cmd}` **as root** — meaning with "
+         f"full administrator powers over the whole system.")
+    g = gloss_full(cmd)
     if g:
-        s += f" `{cmd.split()[0].rsplit('/', 1)[-1]}` is {g}."
+        s += f" `{cmd}` is a command {g}."
     return s
 
 
@@ -938,8 +974,12 @@ def explain(line):
     pg = PROGRAM_GLOSS.get(prog)
     tgt = f.get("name") or ""
     tg = gloss_target(tgt) if tgt else None
-    s = f"The program **{prog}**" + (f" ({pg})" if pg else "")
-    s += f" tried to {act} — {out}."
+    pdesc = f"**{prog}**" + (f" ({pg})" if pg else "")
+    if result == "DENIED":
+        s = (f"The security feature **AppArmor** denied the program {pdesc} "
+             f"when it tried to {act}.")
+    else:
+        s = f"The program {pdesc} tried to {act} — {out}."
     if tg:
         s += f" `{tgt}` is {tg}."
     if prof and prof != "unconfined":
