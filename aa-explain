@@ -441,9 +441,21 @@ def _dig_status(m):
     return f"DNS answer: {meaning}"
 
 
+RRTYPE = {"A": "IPv4 address", "AAAA": "IPv6 address", "SRV": "service location",
+          "MX": "mail server", "NS": "name server", "PTR": "reverse-lookup name",
+          "CNAME": "alias", "TXT": "text record", "SOA": "zone information",
+          "CAA": "certificate authority rule"}
+
+
+@rule(r';(\S+)\s+IN\s+(\w+)')
+def _dig_question(m):
+    t = RRTYPE.get(m.group(2).upper(), m.group(2))
+    return f"it asked: «what is the {t} for **{m.group(1).rstrip('.')}**?»"
+
+
 @rule(r';; QUESTION SECTION', re.IGNORECASE)
 def _dig_q(m):
-    return "what it asked the DNS server (the question part of the reply)"
+    return "what it asked the DNS server (the next line)"
 
 
 @rule(r';; ANSWER SECTION', re.IGNORECASE)
@@ -477,9 +489,39 @@ def _dig_size(m):
     return f"the reply was {m.group(1)} bytes"
 
 
-@rule(r';; (Got answer|OPT PSEUDOSECTION|EDNS|flags:|WHEN:|global options)', re.IGNORECASE)
-def _dig_misc(m):
-    return "technical details of the DNS reply (header flags, format) — safe to ignore"
+@rule(r';; flags: (\S+(?: \S+)*); QUERY: \d+, ANSWER: (\d+), AUTHORITY: (\d+), ADDITIONAL: (\d+)', re.IGNORECASE)
+def _dig_flags(m):
+    flags, ans = m.group(1), int(m.group(2))
+    notes = []
+    if "qr" in flags.split(): notes.append("this is a reply")
+    if "aa" in flags.split(): notes.append("the server is the authority for this name")
+    if "ra" in flags.split(): notes.append("the server chased the answer down for you")
+    return f"the reply contained **{ans} answer(s)**" + (" — " + ", ".join(notes) if notes else "")
+
+
+@rule(r';; ->>HEADER<<-.*opcode: (\w+)', re.IGNORECASE)
+def _dig_hdr(m):
+    return f"the reply envelope — it was a normal {m.group(1).lower()}"
+
+
+@rule(r';; Got answer', re.IGNORECASE)
+def _dig_got(m):
+    return "the DNS server's reply follows"
+
+
+@rule(r';; OPT PSEUDOSECTION|EDNS: version', re.IGNORECASE)
+def _dig_edns(m):
+    return "extension settings — the biggest reply it can accept (technical, ignorable)"
+
+
+@rule(r';; WHEN: (.+)', re.IGNORECASE)
+def _dig_when(m):
+    return f"the lookup happened at {m.group(1).strip()}"
+
+
+@rule(r';; global options', re.IGNORECASE)
+def _dig_opts(m):
+    return "dig's own settings — ignorable"
 
 
 @rule(r"^(?:;;|;)\s*", 0)
