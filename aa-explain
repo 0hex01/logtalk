@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""aa-explain — translate AppArmor log lines into plain English.
+
+Usage:
+    aa-explain [FILE ...]     explain AppArmor lines in files (or stdin)
+    aa-explain --journal      explain AppArmor lines from journalctl -k
+    aa-explain --dmesg        explain AppArmor lines from dmesg
+    aa-explain --audit        explain AppArmor lines from /var/log/audit/audit.log
+    aa-explain                auto-detect: journal, then dmesg, then audit.log
+
+Piping works too:
+    dmesg | aa-explain
+    grep DENIED /var/log/audit/audit.log | aa-explain
+
+Options:
+    --raw         only the translations, no summary
+    --summary     only the summary
+    -h, --help    this text
+"""
+
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+
+VERSION = "1.0"
+
+FIELD_RE = re.compile(r'(\w+)=("[^"]*"|\S+)')
+
+# file-mask letters -> plain verb
+MASK_WORDS = {
+    "r": "read",
+    "w": "write to",
+    "a": "append to",
+    "x": "execute",
+    "m": "memory-map (as executable)",
+    "k": "lock",
+    "l": "link",
+}
+
+CAP_WORDS = {
+    "chown": "change file ownership",
+    "dac_override": "bypass file permission checks",
+    "dac_read_search": "bypass file read permission checks",
+    "fowner": "act as a file's owner",
+    "fsetid": "set file setuid/setgid bits",
+    "kill": "send signals to other users' processes",
+    "setgid": "change group IDs",
+    "setuid": "change user IDs",
+    "setpcap": "grant capabilities to other processes",
+    "net_bind_service": "bind to a privileged port (<1024)",
+    "net_raw": "use raw/packet sockets",
+    "net_admin": "change network configuration",
+    "sys_chroot": "use chroot",
+    "sys_admin": "perform admin operations (mount, namespaces, ...)",
+    "sys_boot": "reboot the system",
+    "sys_module": "load kernel modules",
+    "sys_ptrace": "trace/debug other processes",
+    "sys_rawio": "access raw hardware I/O",
+    "sys_time": "change the system clock",
+    "syslog": "read kernel logs",
+    "wake_alarm": "wake the system",
+    "bpf": "use BPF",
+    "perfmon": "use performance monitoring",
+    "mac_admin": "administer MAC policy (SELinux/AppArmor)",
+    "mac_override": "override MAC policy",
+    "audit_write": "write audit records",
+    "audit_control": "control the audit subsystem",
+    "checkpoint_restore": "checkpoint/restore processes",
+    "ipc_lock": "lock memory",
+    "ipc_owner": "bypass SysV IPC checks",
+    "lease": "take file leases",
+    "linux_immutable": "set the immutable flag",
+    "mknod": "create device files",
+    "net_broadcast": "send broadcast packets",
+    "setfcap": "set file capabilities",
+    "sys_nice": "raise process priority",
+    "sys_pacct": "control process accounting",
+    "sys_resource": "override resource limits",
+    "sys_tty_config": "configure TTYs",
+}
+
+SIG_NAMES = {
+    "term": "SIGTERM", "kill": "SIGKILL", "hup": "SIGHUP", "int": "SIGINT",
+    "usr1": "SIGUSR1", "usr2": "SIGUSR2", "stop": "SIGSTOP", "cont": "SIGCONT",
+    "chld": "SIGCHLD", "alarm": "SIGALRM", "quit": "SIGQUIT", "trap": "SIGTRAP",
+}
+
+
+def fields(line):
+    return {k: v.strip('"') for k, v in FIELD_RE.findall(line)}
+
+
+def mask_words(mask):
+    if not mask:
+        return "access"
+    words = [MASK_WORDS.get(c) for c in mask]
+    words = [w for w in words if w]
+    if not words:
+        return f"access ({mask})"
+    if len(words) == 1:
+        return words[0]
+    return ", ".join(words[:-1]) + " or " + words[-1]
+
+
+def who(f):
+    prog = f.get("comm") or f.get("name") or "a program"
+    prof = f.get("profile")
+    label = f"**{prog}**"
+    if prof and prof != "unconfined":
+        label += f" (running under the `{prof}` profile)"
+    elif prof == "unconfined":
+        label += " (unconfined — no profile)"
+    return label
+
+
+def action(f):
+    """Plain-English description of what the program tried to do."""
+    op = f.get("operation", "")
+    name = f.get("name", "")
+    mask = mask_words(f.get("denied_mask") or f.get("requested_mask"))
+    peer = f.get("peer")
+
+    if op in ("open", "truncate", "getattr", "setattr", "file_lock"):
+        verb = {"getattr": "inspect", "setattr": "change attributes of",
+                "truncate": "truncate", "file_lock": "lock"}.get(op, mask)
+        return f"{verb} `{name}`" if name else f"{verb} a file"
+    if op == "exec" or (op == "file_mmap" and "x" in (f.get("denied_mask") or "")):
+        return f"run `{name}`" if name else "run a program"
+    if op in ("mkdir",):
+        return f"create the directory `{name}`"
+    if op in ("rmdir",):
+        return f"remove the directory `{name}`"
+    if op in ("unlink",):
+        return f"delete `{name}`"
+    if op == "link":
+        return f"hard-link `{name}` to `{f.get('name2','')}`"
+    if op == "rename" or op.startswith("rename_"):
+        return f"rename `{name}` to `{f.get('name2','')}`"
+    if op == "mknod":
+        return f"create the device/special file `{name}`"
+    if op == "file_mmap":
+        return f"memory-map `{name}`"
+    if op in ("mount",):
+        return f"mount `{name}`" + (f" as {f.get('fstype')}" if f.get("fstype") else "")
+    if op in ("umount", "unmount"):
+        return f"unmount `{name}`"
+    if op in ("remount",):
+        return f"remount `{name}`"
+    if op == "capable":
+        cap = f.get("capname", "")
+        desc = CAP_WORDS.get(cap, f"use the {cap} capability")
+        return desc
+    if op == "ptrace":
+        tgt = peer or f.get("target") or "another process"
+        return f"inspect/trace `{tgt}`"
+    if op == "signal":
+        sig = SIG_NAMES.get(f.get("signal", ""), f.get("signal", "a"))
+        tgt = peer or "another process"
+        return f"send {sig} to `{tgt}`"
+    if op in ("create", "connect", "bind", "listen", "accept", "sendmsg", "recvmsg", "getsockname", "getpeername", "setsockopt", "getsockopt"):
+        fam = f.get("family", "")
+        proto = f.get("protocol", "")
+        sock = f.get("sock_type", "")
+        if fam == "unix":
+            net = f"the unix socket `{name}`" if name else "a unix socket"
+        else:
+            kind = {"tcp": "TCP", "udp": "UDP", "raw": "raw"}.get(
+                proto, sock or proto or fam or "network")
+            net = f"a {kind} socket ({fam} family)" if fam else f"a {kind} socket"
+        verb = {"create": "create", "connect": "connect to",
+                "bind": "bind", "listen": "listen on",
+                "accept": "accept a connection on",
+                "sendmsg": "send data over", "recvmsg": "receive data over"}.get(op, "use")
+        peer_s = f" to `{peer}`" if op == "connect" and peer else ""
+        return f"{verb} {net}{peer_s}"
+    if op.startswith("dbus"):
+        what = {"dbus_send": "send a D-Bus message",
+                "dbus_receive": "receive D-Bus messages",
+                "dbus_bind": "own a D-Bus name",
+                "dbus_eavesdrop": "eavesdrop on D-Bus"}.get(op, "use D-Bus")
+        bus = f.get("bus", "")
+        nm = f.get("name") or f.get("interface") or ""
+        tgt = peer or ""
+        s = what + (f" on the {bus} bus" if bus else "")
+        s += f" (`{nm}`)" if nm else ""
+        s += f" with `{tgt}`" if tgt else ""
+        return s
+    if op in ("profile_replace", "profile_load"):
+        return f"load the AppArmor profile `{name}`"
+    if op == "profile_remove":
+        return f"unload the AppArmor profile `{name}`"
+    if op == "change_profile":
+        return f"switch to the profile `{name}`"
+    if op == "change_hat":
+        return f"switch to the hat `{name}`"
+    if op == "change_onexec":
+        return f"switch profile on exec to `{name}`"
+    if op == "sysctl":
+        return f"read/write the sysctl `{name}`"
+    if op in ("quotactl", "quotactl_fs"):
+        return "manage filesystem quotas"
+    if op == "pivot_root":
+        return f"change the root filesystem to `{name}`"
+    if op == "userns_create":
+        return "create a user namespace"
+    if op == "io_uring":
+        return "use io_uring"
+    if op:
+        return f"{mask} `{name}`" if name else f"perform `{op}` {mask}"
+    return f"{mask} `{name}`" if name else "do something"
+
+
+def outcome(f):
+    result = f.get("apparmor", "").upper()
+    if result == "DENIED":
+        return "blocked it", False
+    if result == "AUDIT":
+        return "logged it (audit — was allowed)", True
+    if result == "ALLOWED":
+        return "allowed it but logged it (profile is in complain mode — it would have been blocked if enforcing)", True
+    if result in ("STATUS", "HINT"):
+        return None, True
+    return "recorded it", True
+
+
+def explain(line):
+    """-> str or None for lines that aren't AppArmor audit events."""
+    if "apparmor" not in line:
+        return None
+    f = fields(line)
+    result = f.get("apparmor", "").upper()
+
+    # policy bookkeeping events, not program behavior
+    if result in ("STATUS", "HINT"):
+        op = f.get("operation", "")
+        if op == "profile_load":
+            return f"policy: loaded profile `{f.get('name','?')}`"
+        if op == "profile_replace":
+            return f"policy: replaced profile `{f.get('name','?')}`"
+        if op == "profile_remove":
+            return f"policy: unloaded profile `{f.get('name','?')}`"
+        return f"policy: {op or 'status'} {f.get('name','')}".rstrip()
+    if result == "AUDIT" and f.get("operation") == "capable":
+        pass  # falls through to normal handling
+    if not result:
+        return None
+
+    out, allowed = outcome(f)
+    if out is None:
+        return None
+    act = action(f)
+    err = f.get("error")
+    who_s = who(f)
+    s = f"{who_s} tried to {act} — AppArmor **{out}**."
+    if err and result == "DENIED":
+        s += f" (kernel error {err})"
+    return s
+
+
+def summarize(explained, fsets):
+    c_result = Counter()
+    c_prog = Counter()
+    c_target = Counter()
+    for f in fsets:
+        r = f.get("apparmor", "").upper() or "?"
+        c_result[r] += 1
+        c_prog[f.get("comm") or f.get("profile") or "?"] += 1
+        t = f.get("name") or f.get("peer") or f.get("capname")
+        if t:
+            c_target[t] += 1
+    parts = []
+    parts.append(f"{len(explained)} AppArmor event(s): "
+                 + ", ".join(f"{v} {k}" for k, v in c_result.most_common()))
+    if c_prog:
+        top = ", ".join(f"{p} ({n}x)" for p, n in c_prog.most_common(5))
+        parts.append(f"programs involved: {top}")
+    if c_target:
+        top = ", ".join(t for t, _ in c_target.most_common(5))
+        parts.append(f"most-touched targets: {top}")
+    if c_result.get("DENIED"):
+        parts.append("tip: DENIED lines are real blocks — if the program is "
+                     "broken, `aa-logprof` or `aa-genprof` can update its profile.")
+    return parts
+
+
+def grep_lines(stream):
+    n = 0
+    for line in stream:
+        if "apparmor" in line:
+            yield line
+            n += 1
+
+
+def collect(files):
+    """Yield raw lines containing 'apparmor' from files or stdin."""
+    if not files:
+        yield from grep_lines(sys.stdin)
+    else:
+        for path in files:
+            try:
+                with open(path, errors="replace") as fh:
+                    yield from grep_lines(fh)
+            except OSError as e:
+                print(f"aa-explain: cannot read {path}: {e}", file=sys.stderr)
+
+
+def sh_lines(cmd):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        return out.stdout.splitlines() + out.stderr.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+
+
+def auto_sources():
+    srcs = [("journalctl -k -b", ["journalctl", "-k", "-b", "--no-pager", "-o", "short"]),
+            ("dmesg", ["dmesg"]),
+            ("audit.log", None)]
+    for name, cmd in srcs:
+        if cmd:
+            lines = [l for l in sh_lines(cmd) if "apparmor" in l]
+        elif os.path.exists("/var/log/audit/audit.log"):
+            try:
+                lines = [l for l in open("/var/log/audit/audit.log", errors="replace") if "apparmor" in l]
+            except OSError:
+                lines = []
+        else:
+            lines = []
+        if lines:
+            return name, lines
+    return None, []
+
+
+def main(argv):
+    files, want_summary, only_summary, src_label = [], True, False, None
+    args = argv[1:]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        if a == "--version":
+            print(VERSION)
+            return 0
+        if a == "--raw":
+            want_summary = False
+        elif a == "--summary":
+            only_summary = True
+        elif a == "--journal":
+            lines = [l for l in sh_lines(["journalctl", "-k", "-b", "--no-pager", "-o", "short"]) if "apparmor" in l]
+            src_label, raw = "journalctl -k -b", lines
+        elif a == "--dmesg":
+            raw = [l for l in sh_lines(["dmesg"]) if "apparmor" in l]
+            src_label = "dmesg"
+        elif a == "--audit":
+            files.append("/var/log/audit/audit.log")
+        elif a.startswith("--"):
+            print(f"aa-explain: unknown option {a} (see --help)", file=sys.stderr)
+            return 2
+        else:
+            files.append(a)
+        i += 1
+
+    if src_label is None and not files and sys.stdin.isatty():
+        src_label, raw = auto_sources()
+        if not raw:
+            print("No AppArmor messages found in journalctl/dmesg/audit.log.",
+                  file=sys.stderr)
+            print("Usage: aa-explain FILE | aa-explain --journal | <cmd> | aa-explain",
+                  file=sys.stderr)
+            return 1
+    elif src_label is None:
+        raw = list(collect(files))
+
+    explained, fsets = [], []
+    for line in raw:
+        e = explain(line)
+        if e:
+            explained.append(e)
+            fsets.append(fields(line))
+
+    if not explained:
+        print("No AppArmor messages found in the input.", file=sys.stderr)
+        return 1
+
+    if src_label and not only_summary:
+        print(f"# source: {src_label}\n")
+    if not only_summary:
+        for e in explained:
+            print(e)
+    if want_summary:
+        print()
+        for p in summarize(explained, fsets):
+            print(p if p.startswith("tip") else ("## " + p))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
