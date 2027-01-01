@@ -383,6 +383,46 @@ PROGRAM_GLOSS = {
 }
 
 
+_prog_cache = {}
+
+
+def describe_program(prog):
+    """What a program is: curated gloss -> man-page one-liner -> package description."""
+    if prog in _prog_cache:
+        return _prog_cache[prog]
+    desc = PROGRAM_GLOSS.get(prog)
+    if not desc:
+        base = prog.rsplit("/", 1)[-1]
+        try:
+            out = subprocess.run(["whatis", base], capture_output=True,
+                                 text=True, timeout=3).stdout
+            mm = re.search(r'-\s*(.+)', out)
+            if mm:
+                desc = mm.group(1).strip().rstrip('.')
+        except Exception:
+            pass
+        if not desc:
+            try:
+                path = subprocess.run(["command", "-v", base],
+                                      capture_output=True, text=True,
+                                      timeout=3).stdout.strip()
+                if path:
+                    pkg = subprocess.run(["dpkg", "-S", path],
+                                         capture_output=True, text=True,
+                                         timeout=3).stdout.split(":")[0]
+                    if pkg:
+                        d = subprocess.run(["dpkg-query", "-W",
+                                            "-f=${Description}", pkg],
+                                           capture_output=True, text=True,
+                                           timeout=3).stdout.strip().splitlines()
+                        if d:
+                            desc = d[0].rstrip('.')
+            except Exception:
+                pass
+    _prog_cache[prog] = desc
+    return desc
+
+
 def gloss_target(name):
     import fnmatch
     for pat, g in TARGET_GLOSS:
@@ -948,6 +988,10 @@ def explain_fallback(line):
     if not m:
         m = re.match(r'\s*([A-Za-z0-9][\w.@-]{2,})\s+[—:\-]', line)  # "9lab — msg"
     who = m.group(1) if m else ("kernel" if re.match(r'^\[\s*\d', line) else "a program")
+    if who != "a program":
+        d = describe_program(who)
+        if d and len(d) < 80:
+            who = f"{who} ({d})"
     pm = m or SYSLOG_PREFIX.search(line)
     msg = (line[pm.end():].strip() if pm else line.strip()) or "(empty message)"
     short = msg[:120].rstrip() + ("…" if len(msg) > 120 else "")
@@ -998,7 +1042,7 @@ def explain(line):
     info = f.get("info")
     prog = f.get("comm") or f.get("name") or "a program"
     prof = f.get("profile") or f.get("label") or ""
-    pg = PROGRAM_GLOSS.get(prog)
+    pg = describe_program(prog)
     tgt = f.get("name") or ""
     tg = gloss_target(tgt) if tgt else None
     pdesc = f"**{prog}**" + (f" ({pg})" if pg else "")
