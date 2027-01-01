@@ -21,7 +21,12 @@ Options:
     --summary     only the summary
     --no-source   don't print the raw log line before each translation
     --color       force colored output even when piping (use with `less -R`)
-    --paste       paste mode: type/paste log lines, Ctrl+D to finish
+    --paste       paste mode: type/paste log lines, blank line to finish
+    --ai          let an AI rewrite lines the rules couldn't explain
+    --ai-all      let an AI rewrite every line (slower; rules stay as backup)
+                  backends: local Ollama (auto-detected) or set
+                  AA_EXPLAIN_AI_URL / AA_EXPLAIN_AI_KEY / AA_EXPLAIN_AI_MODEL
+                  for any OpenAI-compatible API
     -h, --help    this text
 """
 
@@ -1162,6 +1167,67 @@ GLOSSES = [
 GLOSSES = [(re.compile(k, re.IGNORECASE), g) for k, g in GLOSSES]
 
 
+
+_AI_PROMPT = """You are aa-explain, a log translator for complete beginners.
+For each numbered log line, write one plain-English paragraph: what program or
+command acted, what it was trying to do, what happened, and what any file,
+device, or technical term actually is. Name real programs and files; explain
+jargon (AppArmor, SIGTERM, cgroup, ...) in a few words each. Be accurate, calm,
+no fluff. Reply with the same numbers, one translation each, nothing else.
+Keep the line's own wording in quotes when it matters."""
+
+_ai_cache = {}
+
+def ai_backend():
+    """Return (chat_completions_url, api_key, model) or None."""
+    url = os.environ.get("AA_EXPLAIN_AI_URL", "").rstrip("/")
+    key = os.environ.get("AA_EXPLAIN_AI_KEY", "")
+    model = os.environ.get("AA_EXPLAIN_AI_MODEL", "")
+    if url:                                  # explicit OpenAI-compatible API
+        if not url.endswith("/chat/completions"):
+            url += "/v1/chat/completions" if not url.endswith("/v1") else "/chat/completions"
+        return (url, key, model or "gpt-4o-mini")
+    # autodetect local Ollama
+    try:
+        import json, urllib.request
+        r = urllib.request.urlopen("http://localhost:11434/api/tags", timeout=2)
+        models = json.load(r).get("models", [])
+        if models:
+            return ("http://localhost:11434/v1/chat/completions", "",
+                    model or models[0]["name"])
+    except Exception:
+        pass
+    return None
+
+def ai_explain_batch(lines):
+    """Ask the LLM to translate `lines` (list of raw strings).
+    Returns {index: translation}. Silent empty dict on any failure."""
+    be = ai_backend()
+    if not be or not lines:
+        return {}
+    url, key, model = be
+    import json, urllib.request
+    numbered = "\n".join(f"{i+1}: {l.strip()}" for i, l in enumerate(lines))
+    body = {"model": model, "temperature": 0.2,
+            "messages": [{"role": "system", "content": _AI_PROMPT},
+                         {"role": "user", "content": numbered}]}
+    req = urllib.request.Request(url, json.dumps(body).encode(),
+                                 {"Content-Type": "application/json",
+                                  **({"Authorization": "Bearer " + key} if key else {})})
+    try:
+        txt = json.load(urllib.request.urlopen(req, timeout=60))                ["choices"][0]["message"]["content"]
+    except Exception:
+        return {}
+    out = {}
+    for l in txt.splitlines():
+        m = re.match(r"\s*(\d+)[.:)]\s*(.+)", l)
+        if m and 1 <= int(m.group(1)) <= len(lines):
+            out[int(m.group(1)) - 1] = m.group(2).strip()
+    return out
+
+def is_fallback(e):
+    return "logged a message" in e or "what it logged" in e
+
 def explain_fallback(line):
     m = SYSLOG_PREFIX.search(line)
     if not m:
@@ -1380,7 +1446,7 @@ def summarize(explained, fsets, kinds, skipped=0):
         if routine:
             tail_s += (", plus " if tail_s else "") + f"{sum(routine.values())} routine message(s)"
         parts.append(f"In short: {tail_s}.")
-        return parts
+    return parts
 
 
 def audit_line(l):
@@ -1437,6 +1503,7 @@ def auto_sources():
 def main(argv):
     files, want_summary, only_summary, src_label = [], True, False, None
     show_source, force_color = True, False
+    use_ai = None
     args = argv[1:]
     i = 0
     while i < len(args):
@@ -1455,6 +1522,10 @@ def main(argv):
             show_source = False
         elif a == "--color":
             force_color = True
+        elif a == "--ai":
+            use_ai = "fallback"          # only lines the rules couldn't explain
+        elif a == "--ai-all":
+            use_ai = "all"               # every line, rules are a backup
         elif a == "--paste":
             src_label = "paste"
             if sys.stdin.isatty():
@@ -1498,6 +1569,7 @@ def main(argv):
     if src_label and not only_summary:
         print(f"# source: {src_label}\n")
     explained, fsets, kinds = [], [], []
+    raw_list = []
     skipped = 0
     esc = re.compile(r'\x1b\[[0-9;?]*[A-Za-z~]|\x1b.')
     for line in safe(raw):
@@ -1507,14 +1579,39 @@ def main(argv):
         if re.match(r'^\s*(##|->|→|\||tip:|# source:)', line):
             skipped += 1
             continue
-        e = explain(line) or explain_fallback(line)
-        explained.append(e)
+        raw_list.append(line)
+        explained.append(explain(line) or explain_fallback(line))
         fsets.append(fields(line))
         kinds.append("AppArmor" if "apparmor" in line
                      else "SELinux" if "avc:" in line
                      else "seccomp" if "SECCOMP" in line or "type=1326" in line
                      else "log line")
-        if not only_summary:
+
+    if use_ai and explained:
+        # collect raw candidate lines for the AI pass
+        cand = [i for i, e in enumerate(explained)
+                if use_ai == "all" or is_fallback(e)]
+        if cand:
+            backend = ai_backend()
+            if backend:
+                CH = 12
+                got = 0
+                for off in range(0, len(cand), CH):
+                    idxs = cand[off:off + CH]
+                    res = ai_explain_batch([raw_list[i] for i in idxs])
+                    for k, v in res.items():
+                        if v:
+                            explained[idxs[k]] = v
+                            got += 1
+                if got and not only_summary:
+                    pass  # noted in summary below
+            else:
+                print("aa-explain: --ai but no AI backend found "
+                      "(install Ollama, or set AA_EXPLAIN_AI_URL/KEY/MODEL)",
+                      file=sys.stderr)
+
+    if not only_summary:
+        for line, e in zip(raw_list, explained):
             if show_source:
                 if sys.stdout.isatty() or force_color:
                     print(f"\x1b[90m{line.strip()}\x1b[0m")
