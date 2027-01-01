@@ -385,6 +385,36 @@ PROGRAM_GLOSS = {
 
 _prog_cache = {}
 _unit_cache = {}
+_prof_cache = {}
+
+
+def describe_profile(prof):
+    """Where an AppArmor rule set lives and roughly what it says."""
+    if prof in _prof_cache:
+        return _prof_cache[prof]
+    desc = None
+    cands = [f"/etc/apparmor.d/{prof.lstrip('/').replace('/', '.')}",
+             f"/etc/apparmor.d/{prof}",
+             f"/var/lib/snapd/apparmor/profiles/{prof}"]
+    for p in cands:
+        try:
+            with open(p) as fh:
+                body = fh.read()
+        except OSError:
+            continue
+        rules = sum(1 for ln in body.splitlines()
+                    if ln.strip().endswith(',') and not ln.strip().startswith('#'))
+        incs = re.findall(r'\binclude\s+<([^>]+)>', body)
+        flags = re.search(r'flags=\(([^)]+)\)', body)
+        parts = [f"defined in `{p}`, {rules} rules"]
+        if incs:
+            parts.append("uses shared rule-sets: " + ", ".join(incs[:3]))
+        if flags:
+            parts.append(f"mode: {flags.group(1)}")
+        desc = " — ".join(parts)
+        break
+    _prof_cache[prof] = desc
+    return desc
 
 
 def describe_unit(unit):
@@ -1074,11 +1104,13 @@ def explain(line):
     if tg:
         s += f" `{tgt}` is {tg}."
     if prof and prof != "unconfined":
+        pd = describe_profile(prof)
+        where = f" ({pd})" if pd else " — a list of things it's allowed to do"
         if result == "DENIED":
-            s += (f" {prog} is confined by the rule set `{prof}` — a list of things "
-                  f"it's allowed to do — and this wasn't on the list.")
+            s += (f" {prog} is confined by the rule set `{prof}`{where} "
+                  f"— and this wasn't on the list.")
         else:
-            s += f" {prog} is confined by the rule set `{prof}`."
+            s += f" {prog} is confined by the rule set `{prof}`{where}."
     elif prof == "unconfined":
         s += f" {prog} isn't confined by any rule set, so it has free rein."
     if info:
