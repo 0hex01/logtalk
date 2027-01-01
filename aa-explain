@@ -608,12 +608,52 @@ SYSLOG_PREFIX = re.compile(
     r'^(?:\w{3}\s+\d+\s+\d+:\d+:\d+\s+\S+\s+|\S+T\S+\s+\S+\s+)'
     r'([\w.@-]+)(?:\[\d+\])?:\s')
 
+# ordered (keyword, plain-English gloss) pairs for the fallback translator
+GLOSSES = [
+    (r'\bautoupdate|checking for updates|update check', "it's checking for updates"),
+    (r'\bstarting up|\bstarting\b|\bstarted\b', "it's starting up"),
+    (r'\bshutting down|\bshutdown|\bstopping\b|\bstopped\b|\bexiting\b|\bexit', "it's shutting down"),
+    (r'\blistening\b', "it's now accepting incoming connections"),
+    (r'\bconnected\b|\bconnection established', "it made a connection"),
+    (r'connection refused|refused', "the other side refused its connection"),
+    (r'\btimed? ?out\b|\btimeout\b|deadline exceeded', "it waited too long for an answer and gave up"),
+    (r'\bretry\w*\b|\btry again|retrying', "it failed once and is trying again"),
+    (r'\bfailed\b|\bfailure\b|\berr(or)?\b|\bERR\b', "something it tried didn't work"),
+    (r'\bdenied\b|permission denied|not permitted|access denied', "it was blocked by a permission check"),
+    (r'\bwarn(ing)?\b|\bWRN\b', "it's warning about a possible problem — usually not fatal"),
+    (r'\bauthenticat\w+\b|\blogged in\b|\blogin\b', "it's handling a login or identity check"),
+    (r'\bversion\b|\bGOVersion\b|\bbuild\b', "it's reporting what version it is"),
+    (r'\bsettings\b|\bconfig\b|credentials|cred-file', "it's loading its settings or credentials"),
+    (r'\bmetrics\b|\bstatistics\b|\bstats\b', "it's reporting usage statistics"),
+    (r'\bmount\w*\b', "it's mounting or unmounting storage"),
+    (r'\bcreat\w*\b|\bgenerat\w*\b', "it's creating something (a file, key, or object)"),
+    (r'\bregist\w+\b|\bannounc\w+\b', "it's announcing itself to other programs"),
+    (r'\bskipping\b|\bskipped\b|\bignor\w+\b', "it's deliberately skipping something"),
+    (r'\brecv|received\b|\bgot\b', "it received data or a request"),
+    (r'\bsent\b|\bsend\w*\b', "it sent data or a request"),
+    (r'\bload\w*\b', "it's loading something it needs"),
+    (r'\bspawn\w*\b|\bfork\w*\b|\bexec\w*\b', "it launched another program or process"),
+    (r'\bclean\w*\b|\bpurg\w+\b|\bdelet\w+\b|\bremov\w+\b', "it's cleaning up or removing something"),
+    (r'\bwatch\w*\b|\bmonitor\w*\b', "it's watching something for changes"),
+    (r'\btunnel\b', "it's managing an encrypted network tunnel"),
+    (r'\bdns\b|\bresolve\w*\b|\blookup\b', "it's looking up a network name/address"),
+    (r'\bcert\w*\b|\btls\b|\bssl\b', "it's handling encryption certificates"),
+    (r'\bcach\w+\b', "it's using stored (cached) data"),
+    (r'\b INF \b|\binfo\b', "a normal informational note"),
+    (r'\bdebug\b|\bDBG\b', "a debug detail for developers — safe to ignore"),
+]
+GLOSSES = [(re.compile(k, re.IGNORECASE), g) for k, g in GLOSSES]
+
+
 def explain_fallback(line):
     m = SYSLOG_PREFIX.search(line)
     who = m.group(1) if m else ("kernel" if re.match(r'^\[\s*\d', line) else "a program")
-    msg = line[m.end():].strip() if m else line.strip()
-    msg = msg[:110].rstrip() + ("…" if len(msg) > 110 else "")
-    return f"**{who}** says: {msg or '(empty message)'}"
+    msg = (line[m.end():].strip() if m else line.strip()) or "(empty message)"
+    short = msg[:120].rstrip() + ("…" if len(msg) > 120 else "")
+    for r, gloss in GLOSSES:
+        if r.search(msg):
+            return f"**{who}**: {gloss}. (what it logged: «{short}»)"
+    return f"**{who}** logged a message: «{short}»"
 
 
 def explain(line):
