@@ -852,7 +852,20 @@ def summarize(explained, fsets, kinds):
         if "stopped it" in low or "blocked" in low:
             add_fix("AppArmor blocked something — if that program is broken, loosen its rule set with `sudo aa-logprof`")
         if "failed to start" in low or "crashing and restarting" in low:
-            add_fix("a service is failing — see why with `journalctl -u <service>`")
+            um = re.search(r"([^\s*`]+\.(?:service|timer|socket|mount|target))", e)
+            unit = um.group(1) if um else "<service>"
+            add_fix(f"a service is failing — see why with `sudo journalctl -u {unit}`")
+            if um:
+                try:
+                    out = subprocess.run(
+                        ["journalctl", "-u", unit, "-n", "8", "--no-pager", "-q"],
+                        capture_output=True, text=True, timeout=10).stdout
+                    for ln in out.splitlines():
+                        ln = ln.strip()
+                        if ln and not ln.startswith("--"):
+                            fixes.append("     | " + (explain(ln) or explain_fallback(ln)))
+                except Exception:
+                    pass
         if "refused" in low:
             add_fix("a connection was refused — the thing it tried to reach is probably off; start it or check its address")
         if "login failed" in low or "wrong password" in low:
